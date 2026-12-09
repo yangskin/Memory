@@ -1014,7 +1014,7 @@ powershell -ExecutionPolicy Bypass -File MCP/Memory/scripts/run_memory_all_tests
 
 ### 验证
 
-- `C:\Work\GIT\ToolTest\.venv\Scripts\python.exe -m pytest MCP\Memory\tests\memory_server -q` → **191 passed in 2.41s**（146 → 191，+45）。
+- `python -m pytest tests/memory_server -q` → **191 passed in 2.41s**（146 → 191，+45）。
 - 其中新增 `tests/memory_server/test_mcp_protocol.py`（7 测试）：通过真实 `mcp.server.Server.request_handlers` 调度 `ListToolsRequest` / `CallToolRequest`，端到端覆盖 facade 默认 3 工具、admin 模式 23 工具、memory_read/write/context 调用、unknown_tool 错误信封、admin 模式下 legacy `memory_get` 可达。
 - `SERVER_VERSION` 已升至 `"0.5.3"`。
 - 文件与符号映射：
@@ -1068,7 +1068,7 @@ powershell -ExecutionPolicy Bypass -File MCP/Memory/scripts/run_memory_all_tests
 
 ### 验证
 
-- `C:\Work\GIT\ToolTest\.venv\Scripts\python.exe -m pytest MCP\Memory\tests\memory_server -q` → **146 passed in 2.29s**（145 → 146）。
+- `python -m pytest tests/memory_server -q` → **146 passed in 2.29s**（145 → 146）。
 - 注意：`MCP/Memory/.venv` 不带 `pytest`，应使用仓库根 `.venv` 或 `scripts/run_memory_all_tests.ps1`（脚本会自动回退）。
 
 ### 影响范围
@@ -2023,7 +2023,7 @@ memory-bank/
 
 ### 对后续开发的直接约束
 
-根据本次设计稿，后续继续开发 `ToolTest/MCP/Memory` 时应遵守以下约束：
+根据本次设计稿，后续继续开发 `Memory` 时应遵守以下约束：
 
 1. 不再把少量共享 Markdown 文件当作唯一真源
 2. 新能力优先围绕“记录级 schema”设计，而不是继续堆文件级特判

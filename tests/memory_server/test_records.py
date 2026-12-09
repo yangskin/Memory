@@ -64,8 +64,8 @@ def test_write_record_accepts_schema_v2_phase3_metadata(repo: Path) -> None:
         importance_score=0.74,
         asset_paths=["/Game/UI/WBP_Test"],
         plugin_names=["AssetCustoms"],
-        module_names=["ToolTest"],
-        class_names=["UToolTestWidget"],
+        module_names=["ExampleTools"],
+        class_names=["UExampleToolsWidget"],
         blueprint_paths=["/Game/UI/WBP_Test.WBP_Test"],
         system_area="memory",
     )
@@ -85,8 +85,8 @@ def test_write_record_accepts_schema_v2_phase3_metadata(repo: Path) -> None:
     assert metadata["importance_score"] == 0.74
     assert metadata["asset_paths"] == ["/Game/UI/WBP_Test"]
     assert metadata["plugin_names"] == ["AssetCustoms"]
-    assert metadata["module_names"] == ["ToolTest"]
-    assert metadata["class_names"] == ["UToolTestWidget"]
+    assert metadata["module_names"] == ["ExampleTools"]
+    assert metadata["class_names"] == ["UExampleToolsWidget"]
     assert metadata["blueprint_paths"] == ["/Game/UI/WBP_Test.WBP_Test"]
     assert metadata["system_area"] == "memory"
     assert body.startswith("# Widget Incident")

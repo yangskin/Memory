@@ -107,6 +107,8 @@ class TestForbiddenContent:
         [
             (f"owner is {IDENTITY}", "private identity"),
             (f"the {PROJECT_ID} project", "private project id"),
+            (f"Start-{PROJECT_ID}Hub", "private project id"),
+            ("Example.Tool" + "TestWorkspace", "private fixture workspace"),
             (f"see {SUBSYSTEM_ID} for details", "private subsystem id"),
             (f"game title {GAME_TITLE}", "private game title"),
             (f"open {FEATURE_FIXTURE} now", "private feature fixture"),

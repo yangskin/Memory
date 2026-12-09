@@ -114,8 +114,8 @@ def _ensure_device(shared: Any) -> tuple[str | None, dict[str, Any] | None]:
         if shared.legacy_shared_credential:
             # 不发绑定请求：共享凭据会被拒，且多台设备会耗尽同一凭据的绑定限流。
             return None, error_result("shared_credential_not_bindable",
-                                      "this machine still uses the old shared Hub credential; start the Hub "
-                                      "(Start-P111Hub) to replace it with a device credential automatically")
+                                      "this machine uses a legacy shared Hub credential. Enroll this device with "
+                                      "the configured Memory Hub and use the resulting device credential.")
         status, bound = client.post(_project_path(shared, "/device-binding"), {"device_name": local}, _timeout(shared))
         if status != 200 or bound.get("device_name") != local:
             return None, _remote_error(status, bound, "device_binding_failed")

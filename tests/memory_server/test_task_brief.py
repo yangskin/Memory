@@ -18,7 +18,7 @@ def _begin(repo: Path, *, goal: str, session: str, user: str = "alice", **extra)
         "agent_id": "codex",
         "client_session_id": session,
         "user": user,
-        "workspace_id": "ToolTest",
+        "workspace_id": "ExampleTools",
         "branch": "main",
         "user_goal": goal,
         "active_files": ["memory-bank/notes.md"],

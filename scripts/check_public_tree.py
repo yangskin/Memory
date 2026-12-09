@@ -58,7 +58,8 @@ TEXT_SUFFIXES = {
 }
 
 FORBIDDEN_CONTENT = {
-    "private project id": re.compile(r"(?i)\bP1{2}[01]\b"),
+    "private project id": re.compile(r"(?i)P1{2}[01](?![0-9])"),
+    "private fixture workspace": re.compile(r"(?i)ToolTes[t]"),
     "private subsystem id": re.compile(r"(?i)(?:\bLJ[C](?:Editor)?\b|A?LJ[C]Domain)"),
     "private game title": re.compile(r"(?i)Cras[h]!?\s*Crash|CrashCras[h]"),
     "private feature fixture": re.compile(
