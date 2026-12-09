@@ -22,11 +22,29 @@ KEEPALIVE_SECONDS = 30.0
 _IDLE = threading.local()
 
 
+class _IdleConnection:
+    """空闲连接的唯一所有者；线程退出或池条目被丢弃时也显式关闭 TLS。"""
+    def __init__(self, key, connection, since):
+        self.key, self.connection, self.since = key, connection, since
+
+    def take(self):
+        connection, self.connection = self.connection, None
+        return connection
+
+    def close(self):
+        connection = self.take()
+        if connection is not None:
+            connection.close()
+
+    def __del__(self):
+        self.close()
+
+
 def _close_idle_connection():
     idle = getattr(_IDLE, "connection", None)
     _IDLE.connection = None
     if idle is not None:
-        idle[1].close()
+        idle.close()
 
 
 class _ReadHTTPSConnection(http.client.HTTPSConnection):
@@ -61,7 +79,7 @@ class _ReadResponse:
             return
         if reusable and not self._response.will_close and connection.sock is not None:
             _close_idle_connection()
-            _IDLE.connection = (self._key, connection, time.monotonic())
+            _IDLE.connection = _IdleConnection(self._key, connection, time.monotonic())
         else:
             connection.close()
 
@@ -97,11 +115,11 @@ class _ReadHTTPSHandler(HTTPSHandler):
         key = (request.host, request._tunnel_host, self._context, self._check_hostname, identity_hash)
         idle = getattr(_IDLE, "connection", None)
         _IDLE.connection = None
-        if idle is not None and idle[0] == key and time.monotonic() - idle[2] < KEEPALIVE_SECONDS and idle[1].sock is not None:
-            connection = idle[1]
-        else:
-            if idle is not None:
-                idle[1].close()
+        connection = idle.take() if idle is not None else None
+        if not (connection is not None and idle.key == key
+                and time.monotonic() - idle.since < KEEPALIVE_SECONDS and connection.sock is not None):
+            if connection is not None:
+                connection.close()
             connection = _ReadHTTPSConnection(request.host, timeout=request.timeout,
                                               context=self._context, check_hostname=self._check_hostname)
             if request._tunnel_host:

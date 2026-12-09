@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
@@ -15,6 +16,22 @@ from memory_hub.db.repositories import active_token
 
 # last_used_at 只用于判断凭据是否仍在使用，精度到分钟级即可；避免每个读请求都额外写库。
 LAST_USED_RESOLUTION = timedelta(minutes=5)
+
+
+def assert_project(principal: Principal, project_id: str) -> None:
+    if principal.project_id != project_id:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "project access denied")
+
+
+def enforce_rate_limit(request: Request, principal: Principal, category: str, limit: int) -> None:
+    decision = request.app.state.rate_limiter.check(principal.token_id, category, limit)
+    if not decision.allowed:
+        retry_after = max(1, math.ceil(decision.retry_after_seconds))
+        raise HTTPException(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            "rate limit exceeded",
+            headers={"Retry-After": str(retry_after)},
+        )
 
 
 def effective_user_id(request: Request, principal: Principal) -> str:

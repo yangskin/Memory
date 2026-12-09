@@ -40,21 +40,6 @@ from servers.memory_server.memory_record_io import _atomic_write_text  # noqa: E
 from servers.memory_server.memory_writer import memory_write  # noqa: E402
 
 
-@pytest.fixture()
-def workspace(tmp_path: Path) -> Path:
-    (tmp_path / "memory-bank").mkdir()
-    (tmp_path / "memory-bank/notes.md").write_text("# initial\n", encoding="utf-8")
-    (tmp_path / ".ai-context").mkdir()
-    (tmp_path / ".ai-context/current-task.md").write_text(
-        "# Task\n## Task\n- t\n## Goal / Done Definition\n- g\n"
-        "## Current status\n- s\n## Relevant files / assets\n- x\n"
-        "## Constraints\n- c\n## Latest attempts\n- a\n## Next planned step\n- n\n",
-        encoding="utf-8",
-    )
-    (tmp_path / ".ai-memory").mkdir()
-    return tmp_path
-
-
 def _enable_strict(workspace: Path) -> None:
     """Turn on mcp.fsync_strict via the on-disk config file."""
     cfg_path = workspace / ".ai-memory" / "config.json"

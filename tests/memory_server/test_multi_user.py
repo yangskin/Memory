@@ -12,11 +12,7 @@ from servers.memory_server.memory_reader import memory_get
 from servers.memory_server.memory_search import memory_search
 from servers.memory_server.memory_writer import memory_write
 from servers.memory_server.server import _dispatch_tool
-
-
-def _write(path: Path, content: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(content, encoding="utf-8")
+from memory_test_fixtures import write_utf8_text as _write
 
 
 @pytest.fixture()

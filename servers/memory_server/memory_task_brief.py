@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 
+from .memory_time import utc_now_iso
 from .memory_config import MemoryConfig
 from .memory_llm import LLMClient, LLMRequestError, extract_text
 from .memory_llm_pipeline import SqliteDistillCache
@@ -1869,7 +1870,7 @@ def build_task_brief(
                 - {""}
             ),
             "source_watermark": source_watermark,
-            "generated_at": datetime.now(timezone.utc).isoformat(),
+            "generated_at": utc_now_iso(),
         },
         cache={
             "status": "refresh" if refresh else "miss",

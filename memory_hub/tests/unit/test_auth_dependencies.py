@@ -73,3 +73,38 @@ def test_authentication_updates_last_used_at_at_most_every_few_minutes() -> None
     finally:
         engine.dispose()
         AccessToken.__table__.c.scopes.type = original
+
+def test_project_scope_precedes_route_side_effects() -> None:
+    import asyncio
+
+    import pytest
+    from fastapi import HTTPException
+    from memory_hub.api import routes_board, routes_context, routes_device_status, routes_enrollment, routes_events, routes_tasks
+
+    principal = Principal("token", "alice", "CaseSensitive", frozenset())
+    request = _request("alice")
+    target = "casesensitive"
+    for handler, args in (
+        (routes_board.device_identities, (target, request)),
+        (routes_board.board_query, (target, None, request)),
+        (routes_board.board_post, (target, None, request)),
+        (routes_board.board_reply, (target, None, request)),
+        (routes_board.board_resolve, (target, None, request)),
+        (routes_device_status.list_device_status, (target, request)),
+        (routes_device_status.put_device_status, (target, "hub-health", None, request)),
+        (routes_events.batch_events, (target, None, request)),
+        (routes_context.shared_context, (target, None, request)),
+        (routes_context.context_usage, (target, request)),
+        (routes_enrollment.auto_enroll, (target, None, request)),
+        (routes_enrollment.bind_device, (target, None, request)),
+        (routes_enrollment.connection, (target,)),
+        (routes_tasks.tasks, (target, request)),
+        (routes_tasks.task, (target, "task", request)),
+        (routes_tasks.task_events, (target, request)),
+        (routes_tasks.task_commands, (target, request)),
+    ):
+        with pytest.raises(HTTPException) as caught:
+            result = handler(*args, principal=principal)
+            if asyncio.iscoroutine(result):
+                asyncio.run(result)
+        assert (caught.value.status_code, caught.value.detail) == (403, "project access denied"), handler.__name__

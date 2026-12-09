@@ -105,6 +105,16 @@ pywin32，而 pywin32 靠 `pywin32.pth` 往 `sys.path` 注入 `win32/lib`，`.pt
 
 安全边界与防循环：
 
+- **Windows DLL 占用时不启动安装器**。修复锁只阻止两个安装器并发，挡不住已经运行的
+  MCP 加载 DLL。现在安装前会检查当前 venv `Lib/site-packages` 下所有 `.dll` / `.pyd`，
+  用 `OPEN_EXISTING` 请求写句柄，不修改文件字节；已加载或不可写时直接拒绝，并报告具体路径。
+  真正执行 pip / ensurepip 时持有这些句柄直到安装结束，期间阻止新的映像加载，同时允许
+  pip 正常搬移、替换未占用的旧文件。扫描失败、遇到链接或超过扫描预算同样拒绝安装。
+  import 检查部分成功而留下的本进程 DLL 也算占用；遇到此类拒绝不再回退在线安装或强制重装。
+  自动修复、显式修复和部署脚本的 `--locked-pip` 都受此限制（后者返回 75）。不会自动停止
+  客户端；须先退出使用该 venv 的进程，再用全新 Python 进程执行下方受保护的命令。
+  这是原生包占用保护，不是 pip 的事务回滚；不覆盖绕过守卫的裸 pip、外部路径的原生包，
+  也不保证磁盘故障或安装器异常时自动恢复。健康启动不运行此扫描。
 - **pip 自己不见了也能修**。删一个正在运行的 venv，Windows 删不掉 server 打开着的 `.pyd`，
   删除半途失败：pip 和一半 site-packages 没了。这种 venv 里每条修复命令都只报
   `No module named pip`。守卫会先用标准库自带的 `ensurepip`（不需要网络）把 pip 装回来。
@@ -118,7 +128,7 @@ pywin32，而 pywin32 靠 `pywin32.pth` 往 `sys.path` 注入 `win32/lib`，`.pt
 - **元数据齐全但 import 不起来也能修**。上面那条是这个问题在 pip 自身上的特例；一般情况
   同理：pip 只看 `dist-info` 判断"已满足"，包目录被删掉而 `dist-info` 留着时
   `pip install -r` 是空操作：它报成功、体检报"依赖正常"，而 `import mcp.server` 照样炸。
-  守卫在"装完仍然 import 不起来"时会自动带 `--force-reinstall` 再走一遍。因此"环境可用"的
+  守卫在"装完仍然 import 不起来"且通过原生包占用检查时，才会带 `--force-reinstall` 再走一遍。因此"环境可用"的
   判据是真的 import 一次 `mcp.server`（`PROBE_MODULES`），`--repair` 也按这个判据决定退出
   码，不会在一个起不来的环境上报 ok。这一轮升级重装由 `repair()` 自己在**持锁期间**完成：
   如果让调用方各自"装完→验证→再装一次"，两轮安装之间锁是放开的，别的进程正好能在那个窗口
@@ -130,6 +140,7 @@ pywin32，而 pywin32 靠 `pywin32.pth` 往 `sys.path` 注入 `win32/lib`，`.pt
   探测都可能和它撞上。pip 自己没有跨进程锁，同时往一套 site-packages 里装同一批 wheel 会
   互相删改对方正在写的文件。修复前必须先拿 `<sys.prefix>/.memory_dependency_guard.lock`；
   等过锁的进程会先复检一次，环境已经被别人修好就直接放行，不再重装。
+  锁文件无法打开或内核锁不可用时也会拒绝安装，不再无锁继续。
   这把锁**由内核持有**（Windows `msvcrt.locking`，POSIX `fcntl.flock`），不是"锁文件存在
   就算持锁"。用文件存在性表达持锁就得自己判断持锁进程死没死，而那个判断天生有竞态：两个
   等待者可以先后判定同一个锁陈旧，前者回收并成功持锁，后者随即把前者刚建好的锁当成陈旧的
@@ -169,6 +180,12 @@ pywin32，而 pywin32 靠 `pywin32.pth` 往 `sys.path` 注入 `win32/lib`，`.pt
 
 ```powershell
 & <MemoryRoot>/.venv/Scripts/python.exe -m servers.memory_server.dependency_guard --repair
+```
+
+如果当前修复进程已加载原生包，退出相关客户端后，在 `<MemoryRoot>` 目录用全新进程安装：
+
+```powershell
+& ./.venv/Scripts/python.exe -m servers.memory_server.dependency_guard --locked-pip install -r requirements.txt --no-index --find-links vendor
 ```
 
 ### 2.2 手动注册到非 VS Code 客户端
@@ -301,7 +318,7 @@ ID 与时间均由 Hub 生成。每个写入都必须携带稳定的 `command_id
 在升级后首次运行时删除）。Hub 暂时不可达（网络错误、`408`、`429`、`5xx`）时只有 `report` 与 `submit`
 写入 `.ai-memory/task-command-outbox.db` 并返回 `status="queued"`、`authoritative=false`，恢复后用原
 `command_id` 自动补发；补发被拒的命令以 `outbox_failures` 出现在每次工具响应中，直到用
-`outbox_dismiss` 确认。行为规格见 `openspec/changes/rebuild-hub-task-authority/specs/hub-task-clients/spec.md`。这条路径只适用于
+`outbox_dismiss` 确认。这条路径只适用于
 `memory_task_sync`，不会让普通 `memory_read` / `memory_write` 等本地 Memory 写入等待网络。
 
 #### 2.3.3 响应预算与大型项目

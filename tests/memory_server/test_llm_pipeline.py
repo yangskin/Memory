@@ -10,6 +10,7 @@ import json
 
 import pytest
 
+from llm_test_responses import chat_completion_body
 from servers.memory_server.memory_llm import (
     LLMClient,
     LLMConfig,
@@ -28,16 +29,7 @@ from servers.memory_server.memory_llm_pipeline import (
 
 
 def _summary_response(text: str = "merged summary", prompt_tokens: int = 50, completion_tokens: int = 10) -> str:
-    return json.dumps(
-        {
-            "choices": [{"message": {"role": "assistant", "content": text}}],
-            "usage": {
-                "prompt_tokens": prompt_tokens,
-                "completion_tokens": completion_tokens,
-                "total_tokens": prompt_tokens + completion_tokens,
-            },
-        }
-    )
+    return chat_completion_body(text, prompt_tokens, completion_tokens)
 
 
 def _client(transport, *, max_input_tokens_per_call: int = 32000) -> LLMClient:

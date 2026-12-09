@@ -252,3 +252,25 @@ def test_existing_credential_is_probed_after_worker_restart(runtime, monkeypatch
     restarted = MemorySyncWorker(provider.get)
     restarted.run_once()
     assert restarted.connection_status["status"] == "ready"
+
+
+def test_legacy_shared_credential_stays_ready_for_memory_without_binding(runtime, monkeypatch):
+    import hashlib
+    from servers.memory_server import memory_sync_config
+    monkeypatch.setattr(enrollment, "local_device_name", lambda: "SHARED-PC")
+    token = "mem_v1.tok_" + "s" * 24 + "." + "t" * 58
+    digest = hashlib.sha256(token.encode()).hexdigest()
+    monkeypatch.setattr(memory_sync_config, "COMPROMISED_TOKEN_SHA256", {digest})
+    calls = []
+    healthy = transport(calls)
+
+    def send(config, method, path, payload=None):
+        if path == "/connection":
+            return {**healthy(config, method, path, payload), "device_name": None}
+        if path == "/device-binding":
+            raise AssertionError("shared credential must not request device binding")
+        return healthy(config, method, path, payload)
+    config = replace(runtime.shared_memory, local_token=token, legacy_token_allow_sha256=digest)
+    result = enrollment._probe(config, send)
+    assert result["status"] == "ready" and result["task_commands"] is False
+    assert result["device_identity"] == "shared_credential_not_bindable"

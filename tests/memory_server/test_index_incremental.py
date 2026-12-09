@@ -16,6 +16,62 @@ def write(config, text, **kwargs):
     return result
 
 
+def test_rebuild_and_incremental_preserve_historical_sql_and_fts_rows(repo):
+    config = load_config(repo)
+    relative = 'memory-bank/records/golden.md'
+    source = repo / relative
+    source.parent.mkdir(parents=True, exist_ok=True)
+    header = '''---
+schema_version: "2.0"
+id: fixed-record-42
+record_kind: note
+scope: project_shared
+author: ALICE
+status: verified
+tags:
+  - audio
+  - 测试
+asset_paths:
+  - Tools/Demo
+task_id: task-7
+branch: main
+occurred_at: 2026-09-01
+valid_from: 2026-09-02
+valid_to: 2026-09-04
+memory_tier: semantic
+cognitive_level: operational
+importance_score: 0.75
+system_area: Demo
+created_at: 2026-09-02T00:00:00Z
+updated_at: 2026-09-03T00:00:00Z
+---
+
+'''
+    expected_fields = (
+        'fixed-record-42', relative, '2.0', 'note', 'project_shared', 'verified', 'alice',
+        '["audio", "测试"]', 'task-7', 'main', '2026-09-01', '2026-09-02', '2026-09-04',
+        'semantic', 'operational', 0.75, 'Demo', '["Tools/Demo"]', '2026-09-02T00:00:00Z',
+        '2026-09-03T00:00:00Z', '冷却 Pump',
+    )
+    for body, search_text, rebuild in (
+        ('# 冷却 Pump\n旧值 Valve\n', '冷却 pump 冷却 pump 旧值 valve audio 测试 2 0 note project_shared '
+         'verified alice task-7 main semantic operational demo tools demo', True),
+        ('# 冷却 Pump\n新值 Gear\n', '冷却 pump 冷却 pump 新值 gear audio 测试 2 0 note project_shared '
+         'verified alice task-7 main semantic operational demo tools demo', False),
+    ):
+        source.write_text(header + body, encoding='utf-8')
+        result = (idx.memory_rebuild_index(config) if rebuild
+                  else idx.memory_update_index(config, paths=[relative]))
+        assert result['ok'], result
+        with idx._connect(config) as conn:
+            assert conn.execute("SELECT * FROM memory_records WHERE id='fixed-record-42'").fetchall() == [
+                (*expected_fields, body)
+            ]
+            assert conn.execute("SELECT * FROM memory_records_fts WHERE id='fixed-record-42'").fetchall() == [
+                ('fixed-record-42', relative, '冷却 Pump', body, 'audio 测试', search_text)
+            ]
+
+
 def test_healthy_retrieval_uses_sqlite_payloads_not_markdown_parser(repo, monkeypatch):
     config = load_config(repo)
     source = write(config, '# CrystalValve 故障\n\nCrystalValve 修复依赖压力阈值。',

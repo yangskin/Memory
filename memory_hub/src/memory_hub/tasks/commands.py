@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any
 from uuid import uuid4
 
@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 
 from memory_hub.db.models import Task, TaskAttempt, TaskCommand as TaskCommandRow, TaskEvent, TaskLink, TaskReview, TaskSubmission
 from memory_hub.domain.tasks import TaskCommand, TaskCommandError
+from memory_hub.domain.timestamps import utc_now as _now
 from memory_hub.tasks.queries import TERMINAL_STATES, current_attempt, task_detail, task_summary
 
 EVENT_TYPES = {
@@ -26,10 +27,6 @@ EVENT_TYPES = {
     "block": "TaskBlocked", "resume": "TaskResumed", "submit": "TaskSubmitted",
     "review": "TaskReviewed", "cancel": "TaskCancelled",
 }
-
-
-def _now() -> datetime:
-    return datetime.now(UTC)
 
 
 def _new_id(prefix: str) -> str:

@@ -2,10 +2,10 @@ from __future__ import annotations
 
 import json
 import os
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from .memory_time import utc_now_iso
 from .memory_config import MemoryConfig
 from .memory_events import append_event, count_recent_events
 from .memory_locks import DEFAULT_STALE_LOCK_SECONDS, file_lock, is_lock_sidecar_stale
@@ -299,7 +299,7 @@ def memory_migrate_records(config: MemoryConfig, *, target_schema_version: str =
             continue
         metadata["schema_migrated_from"] = current
         metadata["schema_version"] = target_schema_version
-        metadata["schema_migrated_at"] = datetime.now(timezone.utc).isoformat()
+        metadata["schema_migrated_at"] = utc_now_iso()
         try:
             abs_path.write_text(render_record_markdown(metadata, body), encoding="utf-8")
             migrated.append(rel_path)
@@ -319,7 +319,7 @@ def memory_delete_record(config: MemoryConfig, record_id: str, *, reason: str | 
         return error_result("invalid_state", "only archived records can be deleted", record_id=record_id)
 
     tombstone = {
-        "deleted_at": datetime.now(timezone.utc).isoformat(),
+        "deleted_at": utc_now_iso(),
         "id": record_id,
         "path": rel_path,
         "reason": reason,

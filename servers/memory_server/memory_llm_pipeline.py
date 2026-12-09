@@ -36,6 +36,7 @@ import json
 from dataclasses import dataclass, field
 from typing import Any, Iterable
 
+from .memory_time import utc_now_iso
 from .memory_llm import (
     DEFAULT_DISTILL_SYSTEM_PROMPT,
     PROVENANCE_RAW,
@@ -192,7 +193,7 @@ class SqliteDistillCache:
             return
         from datetime import datetime, timezone
 
-        ts = datetime.now(timezone.utc).isoformat()
+        ts = utc_now_iso()
         try:
             with self._connect() as conn:
                 conn.execute(

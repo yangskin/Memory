@@ -12,11 +12,11 @@ import re
 import sqlite3
 import time
 from collections.abc import Callable
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
+from .memory_time import utc_now_iso as _now_iso
 from .memory_config import MemoryConfig
 from .memory_device import DeviceNameError, device_name as local_device_name
 from .memory_result import error_result, ok_result
@@ -61,10 +61,6 @@ CAPABILITY_RECHECK_SECONDS = 300.0
 _AGENT_INVALID = re.compile(r"[^A-Za-z0-9._-]")
 _device_cache: dict[str, str] = {}
 _capability_cache: dict[str, tuple[bool, float]] = {}
-
-
-def _now_iso() -> str:
-    return datetime.now(UTC).isoformat()
 
 
 def _timeout(shared: Any) -> float:
@@ -115,6 +111,11 @@ def _ensure_device(shared: Any) -> tuple[str | None, dict[str, Any] | None]:
         return None, error_result("invalid_device_name", "local computer name cannot be used as a Hub device identity")
     device = info.get("device_name")
     if device is None:
+        if shared.legacy_shared_credential:
+            # 不发绑定请求：共享凭据会被拒，且多台设备会耗尽同一凭据的绑定限流。
+            return None, error_result("shared_credential_not_bindable",
+                                      "this machine still uses the old shared Hub credential; start the Hub "
+                                      "(Start-P111Hub) to replace it with a device credential automatically")
         status, bound = client.post(_project_path(shared, "/device-binding"), {"device_name": local}, _timeout(shared))
         if status != 200 or bound.get("device_name") != local:
             return None, _remote_error(status, bound, "device_binding_failed")

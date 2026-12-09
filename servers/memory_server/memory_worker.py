@@ -3,10 +3,10 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
+from .memory_time import utc_now_iso as _now
 from .memory_auto_maintenance import run_if_due
 from .memory_compactor import recover_compaction_transactions
 from .memory_config import MemoryConfig
@@ -17,10 +17,6 @@ from .memory_record_io import _atomic_write_text
 from .memory_reflection_jobs import curate_project_reflections, drain_project_reflection_jobs
 
 logger = logging.getLogger(__name__)
-
-
-def _now() -> str:
-    return datetime.now(timezone.utc).isoformat()
 
 
 def _safe_step(name: str, callable_: Callable[[], dict[str, Any]]) -> dict[str, Any]:

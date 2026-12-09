@@ -332,3 +332,12 @@ def test_device_binding_and_enrollment(hub):
     assert created["actor"] == "NEW-PC-dispatch"
     with app.state.session_factory() as session:
         assert session.get(Task, ("project", created["task_id"])) is not None
+
+
+def test_shared_credential_refusal_is_not_masked_by_binding_rate_limit(hub):
+    client, _, seed = hub
+    shared = seed(None, scopes=["events:write", "context:read", "identity:delegate"])
+    # 多台设备共用同一凭据时会很快超过每分钟 10 次；拒绝原因必须始终是 403，而不是 429。
+    codes = {client.post(BASE + "/device-binding", headers=shared, json={"device_name": f"PC-{i}"}).status_code
+             for i in range(12)}
+    assert codes == {403}

@@ -2,9 +2,9 @@ name: memory-hub
 
 on:
   push:
-    paths: ["memory_hub/**", ".github/workflows/memory-hub.yml"]
+    paths: ["memory_hub/**", "servers/memory_server/**", "requirements.txt", ".github/workflows/memory-hub.yml"]
   pull_request:
-    paths: ["memory_hub/**", ".github/workflows/memory-hub.yml"]
+    paths: ["memory_hub/**", "servers/memory_server/**", "requirements.txt", ".github/workflows/memory-hub.yml"]
 
 permissions:
   contents: read
@@ -27,6 +27,7 @@ jobs:
           --health-retries 5
     env:
       MEMORY_HUB_DATABASE_URL: postgresql+psycopg://memory_hub:memory_hub@localhost:5432/memory_hub
+      PYTHONPATH: ${{ github.workspace }}
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
@@ -35,13 +36,17 @@ jobs:
           python-version: "3.11"
       - name: Install Hub dependencies
         working-directory: memory_hub
-        run: uv sync --frozen --all-extras --dev
+        run: |
+          uv sync --frozen --all-extras --dev
+          uv pip install --python .venv/bin/python -r ../requirements.txt
       - name: Verify Hub dependencies
         working-directory: memory_hub
-        run: uv run --frozen python -c "import alembic, fastapi, memory_hub, psycopg, sqlalchemy"
+        run: .venv/bin/python -c "import alembic, fastapi, mcp, memory_hub, psycopg, sqlalchemy"
       - name: Upgrade empty database
         working-directory: memory_hub
-        run: uv run --frozen alembic upgrade head
+        run: .venv/bin/alembic upgrade head
       - name: Run Hub tests
         working-directory: memory_hub
-        run: uv run --frozen python -m pytest tests
+        run: |
+          .venv/bin/python -m pytest tests --junitxml="$RUNNER_TEMP/hub-tests.xml"
+          .venv/bin/python -c "import os, xml.etree.ElementTree as E; assert all(int(s.get('skipped', 0)) == 0 for s in E.parse(os.path.join(os.environ['RUNNER_TEMP'], 'hub-tests.xml')).iter('testsuite'))"

@@ -492,3 +492,39 @@ def test_larger_caller_read_timeout_is_preserved(monkeypatch):
         local_token=TOKEN, token_env="MEMORY_TEST_TLS_TOKEN"))
     assert value.context({}, 20)[0] == 0
     assert observed == [20, 20]
+
+
+@pytest.mark.parametrize("threaded", [False, True])
+def test_discarded_idle_owner_closes_real_tls_socket(tls, monkeypatch, threaded):
+    connections = []
+    original = transport._ReadHTTPSConnection
+
+    def tracked(*args, **kwargs):
+        connection = original(*args, **kwargs)
+        connections.append(connection)
+        return connection
+
+    monkeypatch.setattr(transport, "_ReadHTTPSConnection", tracked)
+    outcomes = []
+
+    def run():
+        outcomes.append(client(tls).context({}, 0.2)[0])
+        if not threaded:
+            # 主线程池条目被丢弃；后台线程则依靠真实线程结束清空 thread-local。
+            transport._IDLE.connection = None
+
+    try:
+        if threaded:
+            thread = threading.Thread(target=run)
+            thread.start()
+            thread.join(timeout=5)
+            assert not thread.is_alive()
+        else:
+            run()
+        assert outcomes == [200]
+        assert len(connections) == 1
+        # 刻意保留 HTTPSConnection 引用，仍须在条目/线程结束时关闭其真实 TLS 套接字。
+        assert connections[0].sock is None
+    finally:
+        for connection in connections:
+            connection.close()

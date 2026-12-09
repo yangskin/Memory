@@ -6,18 +6,13 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
-from memory_hub.api.dependencies import require_principal
+from memory_hub.api.dependencies import assert_project, require_principal
 from memory_hub.auth.permissions import Principal
 from memory_hub.domain.tasks import MAX_BODY_BYTES, TaskCommandError, invalid, parse_command
 from memory_hub.tasks.commands import execute_command
 from memory_hub.tasks.queries import task_catalog, task_detail, task_history
 
 router = APIRouter()
-
-
-def _assert_project(principal: Principal, project_id: str) -> None:
-    if principal.project_id != project_id:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "project access denied")
 
 
 def _read_limit(request: Request, principal: Principal) -> None:
@@ -37,7 +32,7 @@ def tasks(
     limit: int = Query(default=40, ge=1, le=100),
     principal: Principal = Depends(require_principal("context:read")),
 ) -> dict[str, object]:
-    _assert_project(principal, project_id)
+    assert_project(principal, project_id)
     _read_limit(request, principal)
     if "agent" in request.query_params:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "agent filter is retired; use assignee for exact matching")
@@ -55,7 +50,7 @@ def task(
     request: Request,
     principal: Principal = Depends(require_principal("context:read")),
 ):
-    _assert_project(principal, project_id)
+    assert_project(principal, project_id)
     _read_limit(request, principal)
     if not 1 <= len(task_id) <= 256:
         return JSONResponse(status_code=422, content={"ok": False, "error": "invalid_input", "message": "task_id must be 1-256 characters", "field": "task_id"})
@@ -75,7 +70,7 @@ def task_events(
     max_items: int = Query(default=50, ge=1, le=200),
     principal: Principal = Depends(require_principal("context:read")),
 ) -> dict[str, object]:
-    _assert_project(principal, project_id)
+    assert_project(principal, project_id)
     _read_limit(request, principal)
     with request.app.state.session_factory() as session:
         return task_history(session, project_id, task_id=task_id, after_seq=cursor, max_items=max_items)
@@ -104,7 +99,7 @@ async def task_commands(
     request: Request,
     principal: Principal = Depends(require_principal("events:write")),
 ) -> JSONResponse:
-    _assert_project(principal, project_id)
+    assert_project(principal, project_id)
     if not request.app.state.rate_limiter.allow(principal.token_id, "task_commands", 120):
         raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "rate limit exceeded")
     if not principal.device_name:

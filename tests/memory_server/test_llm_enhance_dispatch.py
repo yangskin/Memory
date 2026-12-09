@@ -2,47 +2,14 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
-from typing import Any
 
 import pytest
 
+from llm_test_responses import stub_json_client_factory as _stub_factory
 from servers.memory_server import server_dispatch
 from servers.memory_server.memory_config import load_config
-from servers.memory_server.memory_llm import LLMClient, LLMConfig
 from servers.memory_server.server_dispatch import _dispatch_memory_enhance
-
-
-def _wrap(payload: dict[str, Any]) -> str:
-    text = json.dumps(payload, ensure_ascii=False)
-    return json.dumps(
-        {
-            "choices": [{"message": {"role": "assistant", "content": text}}],
-            "usage": {"prompt_tokens": 30, "completion_tokens": 20, "total_tokens": 50},
-        }
-    )
-
-
-def _stub_factory(payload: dict[str, Any]):
-    def transport(url, headers, body, timeout):
-        return 200, _wrap(payload)
-
-    def factory(plugin_root=None):
-        return (
-            LLMClient(
-                LLMConfig(
-                    api_key="sk-stub",
-                    base_url="https://api.test",
-                    model="m-stub",
-                    max_input_tokens_per_call=32000,
-                ),
-                transport=transport,
-            ),
-            None,
-        )
-
-    return factory
 
 
 def test_memory_enhance_classify_dispatches(repo: Path, monkeypatch) -> None:

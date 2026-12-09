@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from .memory_time import utc_now_iso
 from .memory_config import MemoryConfig
 from .memory_identity import canonical_identity
 from .memory_locks import file_lock
@@ -132,9 +133,18 @@ def get_current_user(repo_root: Path | None = None) -> str:
     return canonical_identity(get_current_user_source(repo_root).get("user") or "unknown")
 
 
+def append_job_event(writer, config: MemoryConfig, event_type: str, payload: dict[str, Any], *, status: str = "ok") -> dict[str, str] | None:
+    """Return an audit warning without invalidating the already persisted job."""
+    try:
+        writer(config, event_type, payload, status=status)
+    except Exception as exc:
+        return {"code": "event_log_deferred", "message": f"{type(exc).__name__}: {exc}"}
+    return None
+
+
 def append_event(config: MemoryConfig, event_type: str, payload: dict[str, Any], status: str = "ok") -> None:
     record = {
-        "ts": datetime.now(timezone.utc).isoformat(),
+        "ts": utc_now_iso(),
         "event_type": event_type,
         "user": get_current_user(config.repo_root),
         "status": status,

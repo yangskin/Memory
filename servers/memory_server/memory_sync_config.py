@@ -63,6 +63,12 @@ class SharedMemoryConfig:
     def active(self) -> bool:
         return self.enabled and bool(self.server_url) and bool(self.project_id) and bool(self.token)
 
+    @property
+    def legacy_shared_credential(self) -> bool:
+        """当前生效的是靠本机例外放行的旧共享凭据：它代表多台设备，服务端拒绝绑定设备。"""
+        token = self.token
+        return bool(token) and token_is_compromised(token)
+
 
 def parse_shared_memory_config(raw: Any) -> SharedMemoryConfig:
     raw = raw if isinstance(raw, dict) else {}

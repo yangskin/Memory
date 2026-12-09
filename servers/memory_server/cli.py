@@ -296,8 +296,8 @@ def _cmd_runtime_digest(args: argparse.Namespace) -> dict[str, Any]:
     )
 
 
-def _cmd_retrieve_context(args: argparse.Namespace) -> dict[str, Any]:
-    return memory_retrieve_context(
+def _run_retrieval(args: argparse.Namespace, retrieve) -> dict[str, Any]:
+    return retrieve(
         _load(args),
         query=args.query,
         user=args.user,
@@ -322,34 +322,14 @@ def _cmd_retrieve_context(args: argparse.Namespace) -> dict[str, Any]:
         facet_mode=args.facet_mode,
         ranking_version=args.ranking_version,
     )
+
+
+def _cmd_retrieve_context(args: argparse.Namespace) -> dict[str, Any]:
+    return _run_retrieval(args, memory_retrieve_context)
 
 
 def _cmd_important_memories(args: argparse.Namespace) -> dict[str, Any]:
-    return memory_get_important_memories(
-        _load(args),
-        query=args.query,
-        user=args.user,
-        task_id=args.task_id,
-        branch=args.branch,
-        include_scopes=args.include_scopes,
-        include_statuses=args.include_statuses,
-        preferred_tags=args.preferred_tags,
-        window_start=args.window_start,
-        window_end=args.window_end,
-        system_area=args.system_area,
-        asset_paths=args.asset_paths,
-        map_names=args.map_names,
-        plugin_names=args.plugin_names,
-        module_names=args.module_names,
-        class_names=args.class_names,
-        blueprint_paths=args.blueprint_paths,
-        top_k=args.top_k,
-        max_chars=args.max_chars,
-        max_tokens=args.max_tokens,
-        max_items=args.max_items,
-        facet_mode=args.facet_mode,
-        ranking_version=args.ranking_version,
-    )
+    return _run_retrieval(args, memory_get_important_memories)
 
 
 def _cmd_trace_lineage(args: argparse.Namespace) -> dict[str, Any]:

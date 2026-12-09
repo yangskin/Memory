@@ -4,6 +4,7 @@ import json
 import re
 from typing import Any
 
+from .memory_frontmatter import first_heading
 from .memory_config import MemoryConfig
 from .memory_records import memory_write_record
 from .memory_sync_enqueue import enqueue_shared_record
@@ -69,11 +70,7 @@ def _has_secret_signal(text: str) -> bool:
 
 
 def _first_heading(text: str) -> str:
-    for line in text.splitlines():
-        stripped = line.strip()
-        if stripped.startswith("#"):
-            return stripped.lstrip("#").strip()[:120]
-    return ""
+    return first_heading(text, default="")[:120]
 
 
 def _deterministic_summary(content: str, *, max_chars: int) -> str:

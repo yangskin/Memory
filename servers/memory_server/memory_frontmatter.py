@@ -29,6 +29,14 @@ OPTIONAL_RECORD_FIELDS = frozenset({
 })
 
 
+def first_heading(body: str, *, default: str = "Untitled Record") -> str:
+    for line in body.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("#"):
+            return stripped.lstrip("#").strip()
+    return default
+
+
 def sparse_record_metadata(metadata: dict[str, Any]) -> dict[str, Any]:
     """压缩完整记录表示，不应用于 patch/更新指令；false 和 0 必须保留。"""
     return {key: value for key, value in metadata.items()

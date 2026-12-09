@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import and_, desc, func, or_, select
 
-from memory_hub.api.dependencies import effective_user_id, require_principal
+from memory_hub.api.dependencies import assert_project, effective_user_id, require_principal
 from memory_hub.auth.permissions import Principal
 from memory_hub.db.models import BriefHead, BriefJob, BriefSnapshot, ContextUsageDaily, MemoryEvent
 from memory_hub.domain.shared_context import SharedContextRequest
@@ -130,8 +130,7 @@ def _record_context_usage(request: Request, session, project_id: str, include: l
 
 @router.post("/v1/projects/{project_id}/context")
 def shared_context(project_id: str, payload: SharedContextRequest, request: Request, principal: Principal = Depends(require_principal("context:read"))) -> dict[str, object]:
-    if principal.project_id != project_id:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "project access denied")
+    assert_project(principal, project_id)
     if not request.app.state.rate_limiter.allow(principal.token_id, "context", 120):
         raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "rate limit exceeded")
     since = datetime.now(UTC) - timedelta(minutes=payload.max_age_minutes)
@@ -175,8 +174,7 @@ def shared_context(project_id: str, payload: SharedContextRequest, request: Requ
 
 @router.get("/v1/projects/{project_id}/context/usage")
 def context_usage(project_id: str, request: Request, principal: Principal = Depends(require_principal("context:read")), days: int = Query(30, ge=1, le=90)) -> dict[str, object]:
-    if principal.project_id != project_id:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "project access denied")
+    assert_project(principal, project_id)
     since = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=days - 1)
     with request.app.state.session_factory() as session:
         buffer = getattr(request.app.state, "context_usage", None)

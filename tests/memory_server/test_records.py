@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from servers.memory_server import memory_lineage, memory_records, memory_retrieval
 from servers.memory_server.memory_config import load_config
 from servers.memory_server.memory_records import memory_write_record, parse_record_markdown
 from servers.memory_server.memory_record_io import iter_parsed_records
@@ -433,3 +434,25 @@ def test_record_packing_rolls_when_pack_reaches_size_limit(repo: Path) -> None:
     assert second["ok"] is True
     assert first["path"].endswith("-001.md")
     assert second["path"].endswith("-002.md")
+
+
+def test_record_lists_preserve_historical_values_and_order(repo: Path) -> None:
+    values = ["  重复  ", None, 7, "", " ", "重复", "A", "a"]
+    expected = ["重复", "None", "7", "重复", "A", "a"]
+
+    normalizers = (
+        memory_lineage._normalize_string_list,
+        memory_records._normalize_string_list,
+        memory_retrieval._normalize_list,
+    )
+    for normalize in normalizers:
+        assert normalize(values) == expected
+        assert normalize(("ignored",)) == []
+        assert normalize(None) == []
+
+    saved = memory_write_record(
+        load_config(repo), content_markdown="List compatibility", author="tester", source_refs=values
+    )
+    assert saved["ok"] is True
+    metadata, _ = parse_record_markdown((repo / saved["path"]).read_text(encoding="utf-8"))
+    assert metadata["source_refs"] == expected

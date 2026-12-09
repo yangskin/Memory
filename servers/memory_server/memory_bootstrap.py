@@ -16,17 +16,8 @@ from typing import Any
 
 from .memory_users import is_placeholder_user, validate_effective_user
 from .memory_config import load_config
+from .memory_config import read_json_object as _read_json
 from .memory_events import USER_CONFIG_LOCAL_FILENAME
-
-
-def _read_json(path: Path) -> dict[str, Any]:
-    if not path.is_file():
-        return {}
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return {}
-    return data if isinstance(data, dict) else {}
 
 
 def _write_json(path: Path, data: dict[str, Any]) -> None:

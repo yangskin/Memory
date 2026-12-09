@@ -7,34 +7,15 @@ import pytest
 from fastapi.testclient import TestClient
 
 from memory_hub.api.main import create_app
-from memory_hub.auth.tokens import create_token
-from memory_hub.db.models import AccessToken
 
 
 pytestmark = pytest.mark.skipif(not os.getenv("MEMORY_HUB_DATABASE_URL"), reason="requires PostgreSQL")
 
 
-def _seed_token(app, *, user_id: str = "alice", scopes: list[str] | None = None, project_id: str = "project-a") -> str:
-    token_id, raw_token, secret_hash = create_token()
-    with app.state.session_factory() as session:
-        session.add(
-            AccessToken(
-                token_id=token_id,
-                token_secret_hash=secret_hash,
-                token_prefix=raw_token[:20],
-                user_id=user_id,
-                project_id=project_id,
-                scopes=scopes or ["events:write", "context:read"],
-            )
-        )
-        session.commit()
-    return raw_token
-
-
-def test_board_post_query_reply_resolve_roundtrip() -> None:
+def test_board_post_query_reply_resolve_roundtrip(seed_token) -> None:
     app = create_app()
     project_id = f"project-{uuid4().hex}"
-    raw_token = _seed_token(app, project_id=project_id)
+    raw_token = seed_token(app, project_id=project_id)
     client = TestClient(app)
     headers = {"Authorization": f"Bearer {raw_token}", "X-Memory-User-ID": "alice"}
 
@@ -115,11 +96,11 @@ def test_board_post_query_reply_resolve_roundtrip() -> None:
     assert any(item["post_id"] == root["post_id"] for item in resolved.json()["items"])
 
 
-def test_board_route_enforces_scope_and_secret_filter() -> None:
+def test_board_route_enforces_scope_and_secret_filter(seed_token) -> None:
     app = create_app()
     project_id = f"project-{uuid4().hex}"
-    writer = _seed_token(app, scopes=["events:write"], project_id=project_id)
-    reader = _seed_token(app, user_id="bob", scopes=["context:read"], project_id=project_id)
+    writer = seed_token(app, scopes=["events:write"], project_id=project_id)
+    reader = seed_token(app, user_id="bob", scopes=["context:read"], project_id=project_id)
     client = TestClient(app)
 
     no_read = client.post(
@@ -144,11 +125,11 @@ def test_board_route_enforces_scope_and_secret_filter() -> None:
     assert secret.status_code == 422
 
 
-def test_board_project_scope_is_enforced() -> None:
+def test_board_project_scope_is_enforced(seed_token) -> None:
     app = create_app()
     project_a = f"project-a-{uuid4().hex}"
     project_b = f"project-b-{uuid4().hex}"
-    token = _seed_token(app, project_id=project_a)
+    token = seed_token(app, project_id=project_a)
     client = TestClient(app)
     headers = {"Authorization": f"Bearer {token}", "X-Memory-User-ID": "alice"}
 
@@ -160,10 +141,10 @@ def test_board_project_scope_is_enforced() -> None:
     assert forbidden.status_code == 403
 
 
-def test_board_post_retry_with_same_client_id_is_idempotent() -> None:
+def test_board_post_retry_with_same_client_id_is_idempotent(seed_token) -> None:
     app = create_app()
     project_id = f"project-{uuid4().hex}"
-    raw_token = _seed_token(app, project_id=project_id)
+    raw_token = seed_token(app, project_id=project_id)
     client = TestClient(app)
     headers = {"Authorization": f"Bearer {raw_token}", "X-Memory-User-ID": "alice"}
     post_id = str(uuid4())
@@ -192,10 +173,10 @@ def test_board_post_retry_with_same_client_id_is_idempotent() -> None:
     assert queried.json()["total"] == 1
 
 
-def test_shared_board_returns_project_board_with_explicit_details() -> None:
+def test_shared_board_returns_project_board_with_explicit_details(seed_token) -> None:
     app = create_app()
     project_id = f"project-{uuid4().hex}"
-    raw_token = _seed_token(app, project_id=project_id)
+    raw_token = seed_token(app, project_id=project_id)
     client = TestClient(app)
     headers = {"Authorization": f"Bearer {raw_token}", "X-Memory-User-ID": "alice"}
 
@@ -240,10 +221,10 @@ def test_shared_board_returns_project_board_with_explicit_details() -> None:
     assert all("references_json" in item for item in detailed.json()["items"])
 
 
-def test_shared_board_requires_context_read_scope() -> None:
+def test_shared_board_requires_context_read_scope(seed_token) -> None:
     app = create_app()
     project_id = f"project-{uuid4().hex}"
-    writer = _seed_token(app, scopes=["events:write"], project_id=project_id)
+    writer = seed_token(app, scopes=["events:write"], project_id=project_id)
     client = TestClient(app)
     resp = client.post("/v1/shared-board", headers={"Authorization": f"Bearer {writer}"}, json={})
     assert resp.status_code == 403

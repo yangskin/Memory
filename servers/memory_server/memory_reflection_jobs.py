@@ -5,7 +5,7 @@ from typing import Any
 
 from .memory_config import MemoryConfig
 from .memory_durable_jobs import DurableJobQueue, DurableQueueCorruption, default_worker_id
-from .memory_events import append_event
+from .memory_events import append_event, append_job_event
 from .memory_identity import canonical_identity
 from .memory_key_document_jobs import enqueue_key_document_rebuild
 from .memory_record_io import iter_parsed_records
@@ -38,14 +38,6 @@ def _configured_reflection_key_document_targets(config: MemoryConfig) -> list[st
         for target in _REFLECTION_SHARED_KEY_DOCUMENT_TARGETS
         if target in configured
     ]
-
-
-def _safe_append_event(config: MemoryConfig, event_type: str, payload: dict[str, Any], *, status: str = "ok") -> dict[str, str] | None:
-    try:
-        append_event(config, event_type, payload, status=status)
-    except Exception as exc:  # noqa: BLE001 - audit logging cannot invalidate durable queue state
-        return {"code": "event_log_deferred", "message": f"{type(exc).__name__}: {exc}"}
-    return None
 
 
 def _queue(config: MemoryConfig) -> DurableJobQueue:
@@ -92,8 +84,8 @@ def enqueue_project_reflection(
     except (DurableQueueCorruption, OSError, ValueError) as exc:
         return error_result("queue_unavailable", f"project reflection could not be queued: {exc}", queued=False)
     if result.get("ok"):
-        event_warning = _safe_append_event(
-            config,
+        event_warning = append_job_event(
+            append_event, config,
             "project_reflection_queued",
             {"task_id": task, "job_id": result.get("job_id"), "coalesced": result.get("coalesced")},
         )
@@ -216,8 +208,8 @@ def drain_project_reflection_jobs(
             "delivery_ack": delivery_ack,
         }
         processed.append(item)
-        _safe_append_event(
-            config,
+        append_job_event(
+            append_event, config,
             "project_reflection_finished",
             {"job_id": job.get("job_id"), "task_id": task_id, "ok": item["ok"], "published": len(published),
              "skip_reason": reflection.get("skip_reason"), "suppressed": bool(reflection.get("suppressed")),

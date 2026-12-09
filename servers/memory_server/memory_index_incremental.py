@@ -4,9 +4,9 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
-from datetime import datetime, timezone
 from typing import Any
 
+from .memory_time import utc_now_iso
 from .memory_config import MemoryConfig
 from .memory_frontmatter import parse_record_pack_entries
 from .memory_locks import file_lock
@@ -109,7 +109,7 @@ def _refresh_locked(config, paths, *, allow_missing, expected):
         idx._set_meta(conn, "corpus_watermark", watermark)
         idx._set_meta(conn, "projection_watermark", watermark)
         idx._set_meta(conn, "projection_version", "1")
-        idx._set_meta(conn, "built_at", datetime.now(timezone.utc).isoformat())
+        idx._set_meta(conn, "built_at", utc_now_iso())
         idx._set_meta(conn, "config_hash", config.config_hash)
         conn.execute("COMMIT")
     idx._clear_dirty_paths(config, list(signatures))

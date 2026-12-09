@@ -4,17 +4,17 @@ import json
 import hashlib
 import re
 import sqlite3
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from contextlib import nullcontext
 
+from .memory_time import utc_now_iso
 from .memory_config import MemoryConfig
 from .memory_paths import PathManager, PathSecurityError
 from .memory_record_io import _atomic_write_text, safe_read_text
 from .memory_locks import file_lock
 from .memory_request_id import content_sha
-from .memory_frontmatter import parse_record_pack_entries, canonical_record
+from .memory_frontmatter import canonical_record, first_heading, parse_record_pack_entries
 from .memory_identity import canonical_identity
 from .memory_result import error_result, ok_result
 from .memory_task_context import get_task_ids_for_user
@@ -100,7 +100,7 @@ def mark_index_dirty(config: MemoryConfig, *, reason: str, paths: list[str] | No
             "dirty": True,
             "reason": str(reason)[:500],
             "paths": merged_paths,
-            "updated_at": datetime.now(timezone.utc).isoformat(),
+            "updated_at": utc_now_iso(),
         }
         _atomic_write_text(target, json.dumps(payload, ensure_ascii=False, indent=2), fsync_strict=config.mcp_fsync_strict)
 
@@ -128,11 +128,7 @@ def _clear_dirty_paths(config: MemoryConfig, paths: list[str] | None = None) -> 
 
 
 def _first_heading(body: str) -> str:
-    for line in body.splitlines():
-        stripped = line.strip()
-        if stripped.startswith("#"):
-            return stripped.lstrip("#").strip()
-    return ""
+    return first_heading(body, default="")
 
 
 _TOKEN_RE = re.compile(r"[A-Za-z0-9_\-]+|[\u3400-\u4dbf\u4e00-\u9fff]+")
@@ -245,15 +241,7 @@ def _reset_corrupted_index(config: MemoryConfig) -> None:
             pass
 
 
-def _ensure_schema(conn: sqlite3.Connection) -> None:
-    # 完整逻辑记录投影保留每个物理来源，重复来源删除后仍能选出剩余真源。
-    conn.execute("""CREATE TABLE IF NOT EXISTS memory_record_payloads (
-        path TEXT NOT NULL, id TEXT NOT NULL, metadata_json TEXT NOT NULL,
-        body TEXT NOT NULL, PRIMARY KEY(path, id))""")
-    conn.execute("CREATE INDEX IF NOT EXISTS payload_record_id ON memory_record_payloads(id)")
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS memory_records (
+_RECORD_TABLE_COLUMNS = """(
             id TEXT PRIMARY KEY,
             path TEXT NOT NULL,
             schema_version TEXT,
@@ -276,9 +264,16 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
             updated_at TEXT,
             title TEXT NOT NULL,
             body TEXT NOT NULL
-        )
-        """
-    )
+        )"""
+
+
+def _ensure_schema(conn: sqlite3.Connection) -> None:
+    # 完整逻辑记录投影保留每个物理来源，重复来源删除后仍能选出剩余真源。
+    conn.execute("""CREATE TABLE IF NOT EXISTS memory_record_payloads (
+        path TEXT NOT NULL, id TEXT NOT NULL, metadata_json TEXT NOT NULL,
+        body TEXT NOT NULL, PRIMARY KEY(path, id))""")
+    conn.execute("CREATE INDEX IF NOT EXISTS payload_record_id ON memory_record_payloads(id)")
+    conn.execute(f"CREATE TABLE IF NOT EXISTS memory_records {_RECORD_TABLE_COLUMNS}")
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS memory_index_meta (
@@ -370,34 +365,7 @@ def _drop_unique_path_constraint_if_needed(conn: sqlite3.Connection) -> None:
     if not has_unique_path:
         return
     conn.execute("ALTER TABLE memory_records RENAME TO memory_records_old")
-    conn.execute(
-        """
-        CREATE TABLE memory_records (
-            id TEXT PRIMARY KEY,
-            path TEXT NOT NULL,
-            schema_version TEXT,
-            record_kind TEXT NOT NULL,
-            scope TEXT NOT NULL,
-            status TEXT NOT NULL,
-            author TEXT NOT NULL,
-            tags_json TEXT NOT NULL,
-            task_id TEXT,
-            branch TEXT,
-            occurred_at TEXT,
-            valid_from TEXT,
-            valid_to TEXT,
-            memory_tier TEXT,
-            cognitive_level TEXT,
-            importance_score REAL,
-            system_area TEXT,
-            facets_json TEXT NOT NULL DEFAULT '[]',
-            created_at TEXT,
-            updated_at TEXT,
-            title TEXT NOT NULL,
-            body TEXT NOT NULL
-        )
-        """
-    )
+    conn.execute(f"CREATE TABLE memory_records {_RECORD_TABLE_COLUMNS}")
     existing_columns = {row[1] for row in conn.execute("PRAGMA table_info(memory_records_old)").fetchall()}
     copy_columns = [
         "id",
@@ -608,66 +576,7 @@ def _rebuild_index_locked(config: MemoryConfig, *, _attempt: int = 0) -> dict[st
                 [(path, str(meta["id"]), json.dumps(meta, ensure_ascii=False), body)
                  for path, meta, body in source_records],
             )
-            for rel_path, metadata, body in records:
-                tags = [str(tag) for tag in metadata.get("tags", []) if str(tag)]
-                title = _first_heading(body)
-                facets = _facet_values(metadata)
-                metadata_values = _metadata_search_values(metadata)
-                search_text = build_search_text(
-                    title=title,
-                    body=body,
-                    tags=tags,
-                    metadata_values=metadata_values,
-                )
-                conn.execute(
-                    """
-                    INSERT INTO memory_records (
-                        id, path, schema_version, record_kind, scope, status, author, tags_json,
-                        task_id, branch, occurred_at, valid_from, valid_to, memory_tier,
-                        cognitive_level, importance_score, system_area, facets_json,
-                        created_at, updated_at, title, body
-                    )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        str(metadata.get("id")),
-                        rel_path,
-                        metadata.get("schema_version"),
-                        str(metadata.get("record_kind", "")),
-                        str(metadata.get("scope", "")),
-                        str(metadata.get("status", "")),
-                        canonical_identity(metadata.get("author")),
-                        json.dumps(tags, ensure_ascii=False),
-                        metadata.get("task_id"),
-                        metadata.get("branch"),
-                        metadata.get("occurred_at"),
-                        metadata.get("valid_from"),
-                        metadata.get("valid_to"),
-                        metadata.get("memory_tier"),
-                        metadata.get("cognitive_level"),
-                        metadata.get("importance_score"),
-                        metadata.get("system_area"),
-                        json.dumps(facets, ensure_ascii=False),
-                        metadata.get("created_at"),
-                        metadata.get("updated_at"),
-                        title,
-                        body,
-                    ),
-                )
-                conn.execute(
-                    """
-                    INSERT INTO memory_records_fts (id, path, title, body, tags, search_text)
-                    VALUES (?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        str(metadata.get("id")),
-                        rel_path,
-                        title,
-                        body,
-                        " ".join(tags),
-                        search_text,
-                    ),
-                )
+            _write_index_rows(conn, records, replace_existing=False)
             conn.executemany(
                 "INSERT INTO memory_index_sources (path, signature) VALUES (?, ?)",
                 sorted(source_snapshot.items()),
@@ -676,7 +585,7 @@ def _rebuild_index_locked(config: MemoryConfig, *, _attempt: int = 0) -> dict[st
             _set_meta(conn, "corpus_watermark", watermark)
             _set_meta(conn, "projection_version", "1")
             _set_meta(conn, "projection_watermark", watermark)
-            _set_meta(conn, "built_at", datetime.now(timezone.utc).isoformat())
+            _set_meta(conn, "built_at", utc_now_iso())
             _set_meta(conn, "config_hash", config.config_hash)
             conn.execute("COMMIT")
     except sqlite3.Error as exc:
@@ -706,59 +615,69 @@ def _rebuild_index_locked(config: MemoryConfig, *, _attempt: int = 0) -> dict[st
     )
 
 
+def _write_index_rows(
+    conn: sqlite3.Connection,
+    rows: list[tuple[str, dict[str, Any], str]],
+    *,
+    replace_existing: bool,
+) -> None:
+    for rel_path, metadata, body in rows:
+        tags = [str(tag) for tag in metadata.get("tags", []) if str(tag)]
+        title = _first_heading(body)
+        facets = _facet_values(metadata)
+        metadata_values = _metadata_search_values(metadata)
+        search_text = build_search_text(title=title, body=body, tags=tags, metadata_values=metadata_values)
+        if replace_existing:
+            conn.execute("DELETE FROM memory_records WHERE id = ?", (str(metadata.get("id")),))
+            conn.execute("DELETE FROM memory_records_fts WHERE id = ?", (str(metadata.get("id")),))
+        conn.execute(
+            """
+            INSERT INTO memory_records (
+                id, path, schema_version, record_kind, scope, status, author, tags_json,
+                task_id, branch, occurred_at, valid_from, valid_to, memory_tier,
+                cognitive_level, importance_score, system_area, facets_json,
+                created_at, updated_at, title, body
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                str(metadata.get("id")),
+                rel_path,
+                metadata.get("schema_version"),
+                str(metadata.get("record_kind", "")),
+                str(metadata.get("scope", "")),
+                str(metadata.get("status", "")),
+                canonical_identity(metadata.get("author")),
+                json.dumps(tags, ensure_ascii=False),
+                metadata.get("task_id"),
+                metadata.get("branch"),
+                metadata.get("occurred_at"),
+                metadata.get("valid_from"),
+                metadata.get("valid_to"),
+                metadata.get("memory_tier"),
+                metadata.get("cognitive_level"),
+                metadata.get("importance_score"),
+                metadata.get("system_area"),
+                json.dumps(facets, ensure_ascii=False),
+                metadata.get("created_at"),
+                metadata.get("updated_at"),
+                title,
+                body,
+            ),
+        )
+        conn.execute(
+            """
+            INSERT INTO memory_records_fts (id, path, title, body, tags, search_text)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (str(metadata.get("id")), rel_path, title, body, " ".join(tags), search_text),
+        )
+
+
 def _index_record_rows(config: MemoryConfig, rows: list[tuple[str, dict[str, Any], str]], *, connection=None) -> None:
     with (nullcontext(connection) if connection is not None else _connect(config)) as conn:
         _ensure_schema(conn)
-        for rel_path, metadata, body in rows:
-            tags = [str(tag) for tag in metadata.get("tags", []) if str(tag)]
-            title = _first_heading(body)
-            facets = _facet_values(metadata)
-            metadata_values = _metadata_search_values(metadata)
-            search_text = build_search_text(title=title, body=body, tags=tags, metadata_values=metadata_values)
-            conn.execute("DELETE FROM memory_records WHERE id = ?", (str(metadata.get("id")),))
-            conn.execute("DELETE FROM memory_records_fts WHERE id = ?", (str(metadata.get("id")),))
-            conn.execute(
-                """
-                INSERT INTO memory_records (
-                    id, path, schema_version, record_kind, scope, status, author, tags_json,
-                    task_id, branch, occurred_at, valid_from, valid_to, memory_tier,
-                    cognitive_level, importance_score, system_area, facets_json,
-                    created_at, updated_at, title, body
-                )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    str(metadata.get("id")),
-                    rel_path,
-                    metadata.get("schema_version"),
-                    str(metadata.get("record_kind", "")),
-                    str(metadata.get("scope", "")),
-                    str(metadata.get("status", "")),
-                    canonical_identity(metadata.get("author")),
-                    json.dumps(tags, ensure_ascii=False),
-                    metadata.get("task_id"),
-                    metadata.get("branch"),
-                    metadata.get("occurred_at"),
-                    metadata.get("valid_from"),
-                    metadata.get("valid_to"),
-                    metadata.get("memory_tier"),
-                    metadata.get("cognitive_level"),
-                    metadata.get("importance_score"),
-                    metadata.get("system_area"),
-                    json.dumps(facets, ensure_ascii=False),
-                    metadata.get("created_at"),
-                    metadata.get("updated_at"),
-                    title,
-                    body,
-                ),
-            )
-            conn.execute(
-                """
-                INSERT INTO memory_records_fts (id, path, title, body, tags, search_text)
-                VALUES (?, ?, ?, ?, ?, ?)
-                """,
-                (str(metadata.get("id")), rel_path, title, body, " ".join(tags), search_text),
-            )
+        _write_index_rows(conn, rows, replace_existing=True)
 
 
 def memory_update_index(config: MemoryConfig, *, paths: list[str]) -> dict[str, Any]:

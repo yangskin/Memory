@@ -33,8 +33,7 @@ docker compose -p memory-hub-tests -f compose.test.yaml down
 
 无论测试成功或失败，都执行第二条命令清理临时容器；不要添加数据卷删除选项。
 验收要求全部通过且零跳过，包括 PostgreSQL 并发、迁移与 Node.js 页面测试。
-命令契约测试使用仓库内固定预期，覆盖 32 步生命周期与幂等重放，不依赖仓库外
-HubTaskRunner 的测试替身，也不宣称验证该外部替身的一致性。
+命令契约测试使用仓库内固定预期，覆盖 32 步生命周期与幂等重放。
 
 真实 LLM Brief 默认采用成本控制：用户与项目 brief 分别在最后一个相关事件后
 120 秒、300 秒再生成；单次请求最多约 6,000 输入 token、800 输出 token；同一
@@ -145,14 +144,14 @@ Hub 是任务状态唯一的计算者。存储为 append-only `task_events`（�
 共享凭据（`identity:delegate`）不能绑定设备。生命周期命令为 `create`、`assign`、
 `claim`、`decline`、`report`、`block`、`resume`、`submit`、`review`、`reassign`、`cancel`；
 除 `create`（可省略或传 0）与 `report`（只需 epoch）外都需要 `expected_version`，执行者动作还需要
-`expected_assignment_epoch`。行为规格见 `openspec/changes/rebuild-hub-task-authority/specs/hub-task-authority/spec.md`。
+`expected_assignment_epoch`。
 
 只读端点均需要 `context:read`：
 
 - `GET /v1/projects/{project_id}/tasks`：紧凑、游标分页的任务目录。支持 `state`（默认 `working`，可逗号分隔或 `all`）、`q`（通配符按字面匹配）、`assignee`（当前 Attempt 执行者精确匹配）、`order=updated|created`（`created` 为不可变排序，供设备全量扫描）、`cursor` 与 `limit`（≤100）；响应包含 `state_counts`、`agent_loads` 与 `next_cursor`（`null` 表示结束）。旧 `agent` 参数返回 422。
 - `GET /v1/projects/{project_id}/tasks/{task_id}`：单任务详情，含 `links`、`attempts`、`submissions`、`reviews`、`recent_events`，各最多 50 条并返回 `*_total` 与 `truncated`。
 - `GET /v1/projects/{project_id}/task-events`：读取 append-only Timeline，可用 `task_id` 和 `cursor` 分页；每条事件返回 `task_seq`、执行者、`agent` 标签与预期/实际 version/epoch。
-- `POST /v1/projects/{project_id}/task-commands`（`events:write` 且凭据已绑定设备）：Hub 唯一任务状态机，见 `openspec/changes/rebuild-hub-task-authority/specs/hub-task-authority/spec.md`。
+- `POST /v1/projects/{project_id}/task-commands`（`events:write` 且凭据已绑定设备）：Hub 唯一任务状态机。
 - `POST /v1/projects/{project_id}/device-binding`：迁移前签发的凭据由客户端自动一次性绑定本机设备名；同名幂等，换名 409。
 - `GET /v1/projects/{project_id}/task-graph` 已退役，返回 410 `task_graph_retired`。
 

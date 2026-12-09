@@ -273,13 +273,15 @@ def _worker_event_burst(args: tuple[str, int, int]) -> int:
     return count
 
 
-def _worker_mixed_writer(args: tuple[str, int, float]) -> dict:
-    repo_root, worker_idx, deadline = args
+def _worker_mixed_writer(args: tuple) -> dict:
+    repo_root, worker_idx, duration, start = args
     sys.path.insert(0, str(MEMORY_ROOT))
     from servers.memory_server.memory_config import load_config
     from servers.memory_server.memory_writer import memory_write
 
     config = load_config(repo_root)
+    start.wait(timeout=45.0)
+    deadline = time.monotonic() + duration
     n = 0
     err: str | None = None
     while time.monotonic() < deadline:
@@ -297,13 +299,15 @@ def _worker_mixed_writer(args: tuple[str, int, float]) -> dict:
     return {"ok": err is None, "writes": n, "error": err, "worker": worker_idx}
 
 
-def _worker_mixed_record_writer(args: tuple[str, int, float]) -> dict:
-    repo_root, worker_idx, deadline = args
+def _worker_mixed_record_writer(args: tuple) -> dict:
+    repo_root, worker_idx, duration, start = args
     sys.path.insert(0, str(MEMORY_ROOT))
     from servers.memory_server.memory_config import load_config
     from servers.memory_server.memory_records import memory_write_record
 
     config = load_config(repo_root)
+    start.wait(timeout=45.0)
+    deadline = time.monotonic() + duration
     n = 0
     err: str | None = None
     while time.monotonic() < deadline:
@@ -325,13 +329,15 @@ def _worker_mixed_record_writer(args: tuple[str, int, float]) -> dict:
     return {"ok": err is None, "writes": n, "error": err, "worker": worker_idx}
 
 
-def _worker_mixed_reader(args: tuple[str, int, float]) -> dict:
-    repo_root, worker_idx, deadline = args
+def _worker_mixed_reader(args: tuple) -> dict:
+    repo_root, worker_idx, duration, start = args
     sys.path.insert(0, str(MEMORY_ROOT))
     from servers.memory_server.memory_config import load_config
     from servers.memory_server.memory_search import memory_search
 
     config = load_config(repo_root)
+    start.wait(timeout=45.0)
+    deadline = time.monotonic() + duration
     n = 0
     err: str | None = None
     # Post-v0.5.6 P1 fixes: PathManager normalises ``\\?\`` prefixes and
@@ -349,9 +355,9 @@ def _worker_mixed_reader(args: tuple[str, int, float]) -> dict:
     return {"ok": err is None, "reads": n, "error": err, "worker": worker_idx}
 
 
-def _worker_lock_holder(args: tuple[str, str, float]) -> str:
-    """Hold the file_lock for the given target for ``hold_seconds``."""
-    repo_root, target_rel, hold_seconds = args
+def _worker_lock_holder(args: tuple) -> str:
+    """Signal readiness after acquiring the lock and hold it until the waiter finishes."""
+    repo_root, target_rel, ready, release = args
     sys.path.insert(0, str(MEMORY_ROOT))
     from servers.memory_server.memory_config import load_config
 
@@ -360,7 +366,9 @@ def _worker_lock_holder(args: tuple[str, str, float]) -> str:
     target.parent.mkdir(parents=True, exist_ok=True)
     target.touch(exist_ok=True)
     with file_lock(config.repo_root, target):
-        time.sleep(hold_seconds)
+        ready.set()
+        if not release.wait(timeout=45.0):
+            raise RuntimeError("test waiter did not finish")
     return "released"
 
 
@@ -386,21 +394,6 @@ def _worker_lock_waiter(args: tuple[str, str, float]) -> dict:
 
 
 # ── shared workspace fixture ──────────────────────────────────────────
-
-
-@pytest.fixture()
-def workspace(tmp_path: Path) -> Path:
-    (tmp_path / "memory-bank").mkdir()
-    (tmp_path / "memory-bank/notes.md").write_text("# initial\n", encoding="utf-8")
-    (tmp_path / ".ai-context").mkdir()
-    (tmp_path / ".ai-context/current-task.md").write_text(
-        "# Task\n## Task\n- t\n## Goal / Done Definition\n- g\n"
-        "## Current status\n- s\n## Relevant files / assets\n- x\n"
-        "## Constraints\n- c\n## Latest attempts\n- a\n## Next planned step\n- n\n",
-        encoding="utf-8",
-    )
-    (tmp_path / ".ai-memory").mkdir()
-    return tmp_path
 
 
 # ── 1. high-contention same-file overwrite ────────────────────────────
@@ -515,27 +508,25 @@ def test_publish_target_race_exactly_one_winner(workspace: Path) -> None:
 
 
 def test_lock_timeout_returns_structured_error(workspace: Path) -> None:
-    """Holder process sleeps 1.5s; waiter with 0.2s timeout fails fast."""
+    """A waiter times out after 0.2s while another process owns the file lock."""
     repo_root = str(workspace)
     target_rel = "memory-bank/notes.md"
     ctx = mp.get_context("spawn")
 
-    holder_proc = ctx.Process(
-        target=_worker_lock_holder, args=((repo_root, target_rel, 1.5),)
-    )
+    ready, release = ctx.Event(), ctx.Event()
+    holder_proc = ctx.Process(target=_worker_lock_holder, args=((repo_root, target_rel, ready, release),))
     holder_proc.start()
-    time.sleep(0.2)  # let holder grab the lock first
-
-    with ProcessPoolExecutor(max_workers=1, mp_context=ctx) as ex:
-        result = ex.submit(_worker_lock_waiter, (repo_root, target_rel, 0.2)).result(
-            timeout=5.0
-        )
-
-    holder_proc.join(timeout=5.0)
+    try:
+        assert ready.wait(timeout=30.0), "holder did not acquire the lock"
+        with ProcessPoolExecutor(max_workers=1, mp_context=ctx) as ex:
+            result = ex.submit(_worker_lock_waiter, (repo_root, target_rel, 0.2)).result(timeout=30.0)
+    finally:
+        release.set()
+        holder_proc.join(timeout=10.0)
     assert holder_proc.exitcode == 0
 
     assert result["acquired"] is False, result
-    # Timeout should fire promptly, well under the holder's hold time.
+    # Timeout should fire promptly, independently of process startup time.
     assert result["elapsed"] < 1.0, f"waiter took too long: {result['elapsed']}s"
     assert "could not acquire file lock" in result["error"]
 
@@ -695,24 +686,26 @@ def test_mixed_workload_no_db_lock_no_corruption(workspace: Path) -> None:
     """
     repo_root = str(workspace)
     duration = 1.5
-    deadline = time.monotonic() + duration
     ctx = mp.get_context("spawn")
 
     n_writers = 3
     n_record_writers = 3
     n_readers = 3
 
-    with ProcessPoolExecutor(max_workers=n_writers + n_record_writers + n_readers, mp_context=ctx) as ex:
+    workers = n_writers + n_record_writers + n_readers
+    with ctx.Manager() as manager, ProcessPoolExecutor(max_workers=workers, mp_context=ctx) as ex:
+        # Start the measured interval after all spawned workers have loaded the test configuration.
+        start = manager.Barrier(workers)
         writer_futs = [
-            ex.submit(_worker_mixed_writer, (repo_root, i, deadline))
+            ex.submit(_worker_mixed_writer, (repo_root, i, duration, start))
             for i in range(n_writers)
         ]
         record_futs = [
-            ex.submit(_worker_mixed_record_writer, (repo_root, i, deadline))
+            ex.submit(_worker_mixed_record_writer, (repo_root, i, duration, start))
             for i in range(n_record_writers)
         ]
         reader_futs = [
-            ex.submit(_worker_mixed_reader, (repo_root, i, deadline))
+            ex.submit(_worker_mixed_reader, (repo_root, i, duration, start))
             for i in range(n_readers)
         ]
         writers = [f.result(timeout=duration + 60.0) for f in writer_futs]

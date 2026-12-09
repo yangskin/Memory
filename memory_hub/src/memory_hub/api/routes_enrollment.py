@@ -1,5 +1,5 @@
 """设备自动注册（邀请凭据或开放项目）；凭据明文不经过服务端，不提供人工审批路径。"""
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 import hashlib
 from uuid import uuid4
 
@@ -9,10 +9,11 @@ from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
 
 from memory_hub.api.client_address import client_source
-from memory_hub.api.dependencies import require_principal
+from memory_hub.api.dependencies import assert_project, require_principal
 from memory_hub.auth.permissions import Principal
 from memory_hub.db.models import AccessToken, DeviceEnrollment, TokenDevice
 from memory_hub.db.repositories import active_token
+from memory_hub.domain.timestamps import utc_now as _now, with_timezone as _aware
 
 router = APIRouter()
 DEVICE_SCOPES = ["events:write", "context:read"]
@@ -25,14 +26,6 @@ class EnrollmentRequest(BaseModel):
     token_id: str = Field(pattern=r"^tok_[A-Za-z0-9_-]{24}$")
     token_secret_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
     poll_secret_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
-
-
-def _now():
-    return datetime.now(UTC)
-
-
-def _aware(value):
-    return value if value.tzinfo else value.replace(tzinfo=UTC)
 
 
 def _view(item):
@@ -54,36 +47,51 @@ def _source_key(request):
     return hashlib.sha256(client_source(request).encode()).hexdigest()
 
 
-def _project(principal, project_id):
-    if principal.project_id != project_id:
-        raise HTTPException(403, "project access denied")
+def _existing_enrollment(session, project_id, payload, approved_by):
+    if session.bind.dialect.name == "postgresql":
+        session.execute(text("SELECT pg_advisory_xact_lock(hashtext(:key))"),
+                        {"key": "device-enrollment:" + project_id})
+    old = session.get(DeviceEnrollment, payload.enrollment_id)
+    if old:
+        if (old.project_id != project_id or old.approved_by != approved_by
+                or any(getattr(old, key) != value for key, value in payload.model_dump().items())):
+            raise HTTPException(409, "enrollment conflict")
+        if old.status != "approved" or not active_token(session, old.token_id):
+            raise HTTPException(409, "enrollment inactive")
+    return old
+
+
+def _check_new_enrollment(session, project_id, token_id):
+    count = session.scalar(select(func.count()).select_from(DeviceEnrollment).where(
+        DeviceEnrollment.project_id == project_id,
+        DeviceEnrollment.created_at > _now() - timedelta(hours=1)))
+    if count >= 50:
+        raise HTTPException(429, "project enrollment quota exceeded")
+    if session.get(AccessToken, token_id):
+        raise HTTPException(409, "enrollment conflict")
+
+
+def _finish_enrollment(session, item):
+    session.add(TokenDevice(token_id=item.token_id, project_id=item.project_id, device_name=item.device_name,
+                            source="enrollment", bound_at=_now()))
+    try:
+        session.commit()
+    except IntegrityError:
+        raise HTTPException(409, "enrollment conflict") from None
+    return _view(item)
 
 
 @router.post("/v1/projects/{project_id}/device-enrollments/auto")
 def auto_enroll(project_id: str, payload: EnrollmentRequest, request: Request,
                 principal: Principal = Depends(require_principal("devices:enroll"))):
     """A project invitation grants a separate device token, never admin scopes."""
-    _project(principal, project_id)
+    assert_project(principal, project_id)
     _limit(request, "auto_enroll", 10, principal.token_id)
     with request.app.state.session_factory() as session:
-        if session.bind.dialect.name == "postgresql":
-            session.execute(text("SELECT pg_advisory_xact_lock(hashtext(:key))"),
-                            {"key": "device-enrollment:" + project_id})
-        old = session.get(DeviceEnrollment, payload.enrollment_id)
+        old = _existing_enrollment(session, project_id, payload, principal.token_id)
         if old:
-            if (old.project_id != project_id or old.approved_by != principal.token_id
-                    or any(getattr(old, key) != value for key, value in payload.model_dump().items())):
-                raise HTTPException(409, "enrollment conflict")
-            if old.status != "approved" or not active_token(session, old.token_id):
-                raise HTTPException(409, "enrollment inactive")
             return _view(old)
-        count = session.scalar(select(func.count()).select_from(DeviceEnrollment).where(
-            DeviceEnrollment.project_id == project_id,
-            DeviceEnrollment.created_at > _now() - timedelta(hours=1)))
-        if count >= 50:
-            raise HTTPException(429, "project enrollment quota exceeded")
-        if session.get(AccessToken, payload.token_id):
-            raise HTTPException(409, "enrollment conflict")
+        _check_new_enrollment(session, project_id, payload.token_id)
         item = DeviceEnrollment(**payload.model_dump(), project_id=project_id, status="approved",
                                 approved_by=principal.token_id, created_at=_now(),
                                 expires_at=_now() + timedelta(minutes=30))
@@ -91,13 +99,7 @@ def auto_enroll(project_id: str, payload: EnrollmentRequest, request: Request,
         session.add(AccessToken(token_id=payload.token_id, token_secret_hash=payload.token_secret_hash,
                                token_prefix="mem_v1." + payload.token_id[:13],
                                user_id=principal.user_id, project_id=project_id, scopes=list(DEVICE_SCOPES)))
-        session.add(TokenDevice(token_id=payload.token_id, project_id=project_id, device_name=payload.device_name,
-                                source="enrollment", bound_at=_now()))
-        try:
-            session.commit()
-        except IntegrityError:
-            raise HTTPException(409, "enrollment conflict") from None
-        return _view(item)
+        return _finish_enrollment(session, item)
 
 
 class BindingRequest(BaseModel):
@@ -114,11 +116,12 @@ def _binding_view(binding):
 def bind_device(project_id: str, payload: BindingRequest, request: Request,
                 principal: Principal = Depends(require_principal("context:read"))):
     """迁移前签发的凭据由客户端自动一次性绑定；同名幂等，绑定后不可改。"""
-    _project(principal, project_id)
-    _limit(request, "device_binding", 10, principal.token_id)
+    assert_project(principal, project_id)
     if "identity:delegate" in principal.scopes:
-        # 共享凭据代表多台设备，绑定会让它们坍缩为同一身份。
+        # 共享凭据代表多台设备，绑定会让它们坍缩为同一身份。先于限流判断：
+        # 否则多台设备共用同一凭据时，耗尽的限流 429 会掩盖这个确定的拒绝原因。
         raise HTTPException(403, "shared_credential_not_bindable")
+    _limit(request, "device_binding", 10, principal.token_id)
     with request.app.state.session_factory() as session:
         existing = session.get(TokenDevice, principal.token_id)
         if existing is None:
@@ -141,7 +144,7 @@ def bind_device(project_id: str, payload: BindingRequest, request: Request,
 @router.get("/v1/projects/{project_id}/connection")
 def connection(project_id: str, principal: Principal = Depends(require_principal("context:read"))):
     """Read-only capability check; identity is always derived from the token."""
-    _project(principal, project_id)
+    assert_project(principal, project_id)
     return {"ok": True, "project_id": principal.project_id, "user_id": principal.user_id,
             "device_name": principal.device_name,
             "capabilities": {"board_read": True, "tasks_read": True, "project_brief": True,
@@ -159,29 +162,15 @@ def open_enroll(project_id: str, payload: EnrollmentRequest, request: Request):
     _limit(request, "open_enroll_source", 10, _source_key(request))
     _limit(request, "open_enroll_global", 60)
     with request.app.state.session_factory() as session:
-        if session.bind.dialect.name == "postgresql":
-            session.execute(text("SELECT pg_advisory_xact_lock(hashtext(:key))"),
-                            {"key": "device-enrollment:" + project_id})
-        old = session.get(DeviceEnrollment, payload.enrollment_id)
+        old = _existing_enrollment(session, project_id, payload, "open-registration")
         if old:
-            if (old.project_id != project_id or old.approved_by != "open-registration"
-                    or any(getattr(old, key) != value for key, value in payload.model_dump().items())):
-                raise HTTPException(409, "enrollment conflict")
-            if old.status != "approved" or not active_token(session, old.token_id):
-                raise HTTPException(409, "enrollment inactive")
             return _view(old)
         known = session.scalar(select(AccessToken.token_id).where(
             AccessToken.project_id == project_id, AccessToken.revoked_at.is_(None),
             AccessToken.expires_at.is_(None) | (AccessToken.expires_at > _now())).limit(1))
         if not known:
             raise HTTPException(404, "enrollment unavailable")
-        count = session.scalar(select(func.count()).select_from(DeviceEnrollment).where(
-            DeviceEnrollment.project_id == project_id,
-            DeviceEnrollment.created_at > _now() - timedelta(hours=1)))
-        if count >= 50:
-            raise HTTPException(429, "project enrollment quota exceeded")
-        if session.get(AccessToken, payload.token_id):
-            raise HTTPException(409, "enrollment conflict")
+        _check_new_enrollment(session, project_id, payload.token_id)
         item = DeviceEnrollment(**payload.model_dump(), project_id=project_id, status="approved",
                                 approved_by="open-registration", created_at=_now(),
                                 expires_at=_now() + timedelta(minutes=30))
@@ -190,10 +179,4 @@ def open_enroll(project_id: str, payload: EnrollmentRequest, request: Request):
                                token_prefix="mem_v1." + payload.token_id[:13],
                                user_id="open-device:" + uuid4().hex,
                                project_id=project_id, scopes=list(DEVICE_SCOPES)))
-        session.add(TokenDevice(token_id=payload.token_id, project_id=project_id, device_name=payload.device_name,
-                                source="enrollment", bound_at=_now()))
-        try:
-            session.commit()
-        except IntegrityError:
-            raise HTTPException(409, "enrollment conflict") from None
-        return _view(item)
+        return _finish_enrollment(session, item)

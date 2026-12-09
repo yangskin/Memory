@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from llm_test_responses import chat_completion_body
 from servers.memory_server import memory_llm
 from servers.memory_server.memory_llm import (
     DEFAULT_BASE_URL,
@@ -761,16 +762,7 @@ def test_distilled_record_can_be_rebuilt_by_any_llm() -> None:
 
 
 def _summary_response(text: str = "summary text", prompt_tokens: int = 100, completion_tokens: int = 20) -> str:
-    return json.dumps(
-        {
-            "choices": [{"message": {"role": "assistant", "content": text}}],
-            "usage": {
-                "prompt_tokens": prompt_tokens,
-                "completion_tokens": completion_tokens,
-                "total_tokens": prompt_tokens + completion_tokens,
-            },
-        }
-    )
+    return chat_completion_body(text, prompt_tokens, completion_tokens)
 
 
 def test_default_input_cap_and_pricing_constants() -> None:

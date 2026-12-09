@@ -296,3 +296,15 @@ def test_legacy_task_events_are_converted_before_the_old_upload_can_lose_them(tm
     remaining = [row["event_id"] for row in store.due_events(10)]
     assert remaining == ["e4"]
     assert module.migrate_legacy_task_data(_config(tmp_path)) == {"converted": 0, "failed": 0}
+
+
+def test_legacy_shared_credential_never_requests_device_binding(tmp_path, monkeypatch):
+    import hashlib
+    from servers.memory_server import memory_sync_config
+    digest = hashlib.sha256(b"test-token").hexdigest()
+    monkeypatch.setattr(memory_sync_config, "COMPROMISED_TOKEN_SHA256", {digest})
+    hub = FakeHub(monkeypatch, connection={"ok": True, "device_name": None, "capabilities": {"task_commands": True}},
+                  gets={"/tasks": (200, {"items": [], "next_cursor": None})}, local="SHARED-PC")
+    result = module.task_sync(_config(tmp_path, legacy_token_allow_sha256=digest), {"action": "sync"})
+    assert result["error"] == "shared_credential_not_bindable"
+    assert not [c for c in hub.calls if c[1].endswith("/device-binding")]

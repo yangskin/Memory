@@ -29,6 +29,33 @@ def test_invalid_pack_diagnostic_has_source_path_without_body(repo):
 from servers.memory_server.server import _dispatch_tool
 
 
+def test_legacy_unique_path_migration_preserves_sparse_rows_and_allows_packed_records():
+    from servers.memory_server.memory_record_index import _ensure_schema
+
+    with sqlite3.connect(":memory:") as conn:
+        conn.execute("""
+            CREATE TABLE memory_records (
+                id TEXT PRIMARY KEY, path TEXT NOT NULL UNIQUE, record_kind TEXT NOT NULL,
+                scope TEXT NOT NULL, status TEXT NOT NULL, author TEXT NOT NULL, tags_json TEXT NOT NULL,
+                title TEXT NOT NULL, body TEXT NOT NULL)
+        """)
+        original = ("old-id", "shared.md", "note", "personal", "alice-status", "alice", '["旧"]', "题目", "原文")
+        conn.execute("INSERT INTO memory_records VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", original)
+        _ensure_schema(conn)
+        _ensure_schema(conn)
+        assert conn.execute("SELECT * FROM memory_records").fetchall() == [
+            ("old-id", "shared.md", None, "note", "personal", "alice-status", "alice", '["旧"]',
+             None, None, None, None, None, None, None, None, None, "[]", None, None, "题目", "原文")
+        ]
+        conn.execute("""
+            INSERT INTO memory_records (id, path, record_kind, scope, status, author, tags_json, title, body)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, ("new-id", *original[1:]))
+        assert conn.execute("SELECT id, facets_json FROM memory_records ORDER BY id").fetchall() == [
+            ("new-id", "[]"), ("old-id", "[]"),
+        ]
+
+
 def test_rebuild_index_indexes_front_matter_records(repo: Path) -> None:
     config = load_config(repo)
     memory_write_record(

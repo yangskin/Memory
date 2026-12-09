@@ -5,7 +5,7 @@ from typing import Any
 
 from .memory_config import MemoryConfig
 from .memory_durable_jobs import DurableJobQueue, DurableQueueCorruption, default_worker_id
-from .memory_events import append_event
+from .memory_events import append_event, append_job_event
 from .memory_identity import canonical_identity
 from .memory_key_documents import KEY_DOCUMENT_KEYS, rebuild_key_documents
 from .memory_locks import LockTimeoutError, file_lock
@@ -14,14 +14,6 @@ from .memory_result import error_result, ok_result
 
 _STATE_REL = Path(".ai-memory") / "key_document_rebuild_jobs.json"
 _WORKER_REL = Path(".ai-memory") / "key_document_rebuild_worker.lock"
-
-
-def _safe_append_event(config: MemoryConfig, event_type: str, payload: dict[str, Any], *, status: str = "ok") -> dict[str, str] | None:
-    try:
-        append_event(config, event_type, payload, status=status)
-    except Exception as exc:  # noqa: BLE001 - audit logging is derived, never the durable intent
-        return {"code": "event_log_deferred", "message": f"{type(exc).__name__}: {exc}"}
-    return None
 
 
 def _queue(config: MemoryConfig) -> DurableJobQueue:
@@ -98,8 +90,8 @@ def enqueue_key_document_rebuild(
     if not queued.get("ok"):
         return queued
     job = queued.get("job") or {}
-    event_warning = _safe_append_event(
-        config,
+    event_warning = append_job_event(
+        append_event, config,
         "key_document_rebuild_queued",
         {
             "job_id": queued.get("job_id"),
@@ -219,8 +211,8 @@ def drain_key_document_rebuild_jobs(
                     "queue_update": finish,
                 }
                 processed.append(item)
-                _safe_append_event(
-                    config,
+                append_job_event(
+                    append_event, config,
                     "key_document_rebuild_job_finished",
                     {key: value for key, value in item.items() if key != "result"},
                     status="ok" if item["ok"] else "error",

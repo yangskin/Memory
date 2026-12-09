@@ -1,13 +1,12 @@
 from __future__ import annotations
 
 import re
-import math
 from datetime import UTC, datetime
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 
-from memory_hub.api.dependencies import effective_user_id, require_principal
+from memory_hub.api.dependencies import assert_project, effective_user_id, enforce_rate_limit as _enforce_rate_limit, require_principal
 from memory_hub.auth.permissions import Principal, author_auth_id
 from sqlalchemy import select
 from memory_hub.db.models import BoardPost, TokenDevice, AccessToken
@@ -23,11 +22,6 @@ RETIRED_STATUS_AGENTS = ("hub-health", "codex-execution")
 MACHINE_NOTE_AGENTS = RETIRED_STATUS_AGENTS + ("codex-original-wake", "codex-original-wake-status")
 
 
-def _assert_project(principal: Principal, project_id: str) -> None:
-    if principal.project_id != project_id:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "project access denied")
-
-
 def _ensure_board_content_safe(content: str) -> None:
     if contains_secret(content):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "board content appears to include secret material")
@@ -36,17 +30,6 @@ def _ensure_board_content_safe(content: str) -> None:
 def _ensure_not_device_status(author_agent_id: str | None) -> None:
     if author_agent_id in RETIRED_STATUS_AGENTS:
         raise HTTPException(status.HTTP_410_GONE, "device status moved to /device-status; board no longer accepts it")
-
-
-def _enforce_rate_limit(request: Request, principal: Principal, category: str, limit: int) -> None:
-    decision = request.app.state.rate_limiter.check(principal.token_id, category, limit)
-    if not decision.allowed:
-        retry_after = max(1, math.ceil(decision.retry_after_seconds))
-        raise HTTPException(
-            status.HTTP_429_TOO_MANY_REQUESTS,
-            "rate limit exceeded",
-            headers={"Retry-After": str(retry_after)},
-        )
 
 
 def _item(post: BoardPost, *, include_content: bool = False, include_references: bool = False) -> dict[str, object]:
@@ -86,7 +69,7 @@ def auth_id(project_id: str, token_id: str) -> str:
 @router.get("/v1/projects/{project_id}/device-identities")
 def device_identities(project_id: str, request: Request, device_name: str | None = None,
                       principal: Principal = Depends(require_principal("context:read"))):
-    _assert_project(principal, project_id)
+    assert_project(principal, project_id)
     _enforce_rate_limit(request, principal, "board_read", 120)
     if device_name is not None and not re.fullmatch(r"[^\W_][\w.:-]{0,95}", device_name):
         raise HTTPException(422, "invalid device name")
@@ -105,7 +88,7 @@ def device_identities(project_id: str, request: Request, device_name: str | None
 
 @router.post("/v1/projects/{project_id}/board/query")
 def board_query(project_id: str, payload: BoardQueryRequest, request: Request, principal: Principal = Depends(require_principal("context:read"))) -> dict[str, object]:
-    _assert_project(principal, project_id)
+    assert_project(principal, project_id)
     _enforce_rate_limit(request, principal, "board_read", 120)
     factory = request.app.state.session_factory
     with factory() as session:
@@ -143,7 +126,7 @@ def board_query(project_id: str, payload: BoardQueryRequest, request: Request, p
 
 @router.post("/v1/projects/{project_id}/board/post")
 def board_post(project_id: str, payload: BoardPostRequest, request: Request, principal: Principal = Depends(require_principal("events:write"))) -> dict[str, object]:
-    _assert_project(principal, project_id)
+    assert_project(principal, project_id)
     _ensure_board_content_safe(payload.content)
     _ensure_not_device_status(payload.author_agent_id)
 
@@ -154,7 +137,7 @@ def board_post(project_id: str, payload: BoardPostRequest, request: Request, pri
     with factory() as session:
         existing = session.get(BoardPost, post_id)
         if existing is not None:
-            _assert_project(principal, existing.project_id)
+            assert_project(principal, existing.project_id)
             return {"ok": True, "operation": "board", "action": "post", "post": _item(existing)}
         _enforce_rate_limit(request, principal, "board_write", 60)
         item = BoardPost(
@@ -188,7 +171,7 @@ def board_post(project_id: str, payload: BoardPostRequest, request: Request, pri
 
 @router.post("/v1/projects/{project_id}/board/reply")
 def board_reply(project_id: str, payload: BoardReplyRequest, request: Request, principal: Principal = Depends(require_principal("events:write"))) -> dict[str, object]:
-    _assert_project(principal, project_id)
+    assert_project(principal, project_id)
     _ensure_board_content_safe(payload.content)
     _ensure_not_device_status(payload.author_agent_id)
 
@@ -197,7 +180,7 @@ def board_reply(project_id: str, payload: BoardReplyRequest, request: Request, p
         if payload.post_id is not None:
             existing = session.get(BoardPost, payload.post_id)
             if existing is not None:
-                _assert_project(principal, existing.project_id)
+                assert_project(principal, existing.project_id)
                 return {"ok": True, "operation": "board", "action": "reply", "post": _item(existing)}
         _enforce_rate_limit(request, principal, "board_write", 60)
         reply_to = payload.reply_to
@@ -245,7 +228,7 @@ def board_reply(project_id: str, payload: BoardReplyRequest, request: Request, p
 
 @router.post("/v1/projects/{project_id}/board/resolve")
 def board_resolve(project_id: str, payload: BoardResolveRequest, request: Request, principal: Principal = Depends(require_principal("events:write"))) -> dict[str, object]:
-    _assert_project(principal, project_id)
+    assert_project(principal, project_id)
     factory = request.app.state.session_factory
     with factory() as session:
         item = board_post_by_id(session, project_id, payload.post_id)

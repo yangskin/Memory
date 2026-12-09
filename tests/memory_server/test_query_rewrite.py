@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 
+from llm_test_responses import chat_completion_body, scripted_transport as _scripted_transport
 from servers.memory_server.memory_llm import LLMClient, LLMConfig
 from servers.memory_server.memory_llm_pipeline import DistillCache
 from servers.memory_server.memory_query_rewrite import (
@@ -14,37 +15,12 @@ from servers.memory_server.memory_query_rewrite import (
 
 
 def _response(text: str, *, prompt_tokens: int = 50, completion_tokens: int = 20) -> str:
-    return json.dumps(
-        {
-            "choices": [{"message": {"role": "assistant", "content": text}}],
-            "usage": {
-                "prompt_tokens": prompt_tokens,
-                "completion_tokens": completion_tokens,
-                "total_tokens": prompt_tokens + completion_tokens,
-            },
-        }
-    )
+    return chat_completion_body(text, prompt_tokens, completion_tokens)
 
 
 def _client(transport) -> LLMClient:
     cfg = LLMConfig(api_key="sk-test", base_url="https://api.test", model="m-stub")
     return LLMClient(cfg, transport=transport)
-
-
-def _scripted_transport(replies: list[str]):
-    """Return a transport that yields canned bodies in order.
-
-    Mirrors the LLMClient contract: ``transport(url, headers, body, timeout)``
-    returns ``(status, body_text)``.
-    """
-    bodies = list(replies)
-
-    def _xport(_url, _headers, _body, _timeout):  # noqa: ARG001
-        if not bodies:
-            raise AssertionError("ran out of canned responses")
-        return 200, bodies.pop(0)
-
-    return _xport
 
 
 # ── happy path ─────────────────────────────────────────────────────────

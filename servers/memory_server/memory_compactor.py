@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import datetime, timezone
 from pathlib import Path
 
+from .memory_time import utc_now_iso
 from .memory_backup import backup_files
 from .memory_config import MemoryConfig
 from .memory_events import append_event
@@ -69,13 +69,13 @@ def recover_compaction_transactions(config: MemoryConfig) -> dict:
                     outcome = "already_applied"
                 else:
                     transaction["state"] = "conflict"
-                    transaction["finished_at"] = datetime.now(timezone.utc).isoformat()
+                    transaction["finished_at"] = utc_now_iso()
                     transaction["recovery_error"] = "target changed independently after transaction preparation"
                     _write_transaction(config, journal, transaction)
                     conflicts += 1
                     continue
                 transaction["state"] = "committed"
-                transaction["finished_at"] = datetime.now(timezone.utc).isoformat()
+                transaction["finished_at"] = utc_now_iso()
                 transaction["recovery_outcome"] = outcome
                 transaction.pop("candidate_content", None)
                 _write_transaction(config, journal, transaction)
@@ -84,7 +84,7 @@ def recover_compaction_transactions(config: MemoryConfig) -> dict:
             # 目标在 prepared 后被明确删除时不能永远重试；将事务封存为冲突，
             # 保留 journal 供人工审计且不在每次 worker tick 重复报错。
             transaction["state"] = "conflict"
-            transaction["finished_at"] = datetime.now(timezone.utc).isoformat()
+            transaction["finished_at"] = utc_now_iso()
             transaction["recovery_error"] = f"target disappeared after transaction preparation: {exc}"
             transaction.pop("candidate_content", None)
             try:
@@ -347,7 +347,7 @@ def compact_memory(
         "candidate_sha": content_sha(compacted_text),
         "candidate_content": compacted_text,
         "backup_batch_id": backup_result.get("batch_id") if backup_result else None,
-        "prepared_at": datetime.now(timezone.utc).isoformat(),
+        "prepared_at": utc_now_iso(),
         "config_hash": config.config_hash,
     }
     try:
@@ -356,7 +356,7 @@ def compact_memory(
             current_text = safe_read_text(target, errors="strict")
             if content_sha(current_text) != transaction["source_sha"]:
                 transaction["state"] = "conflict"
-                transaction["finished_at"] = datetime.now(timezone.utc).isoformat()
+                transaction["finished_at"] = utc_now_iso()
                 transaction["recovery_error"] = "target changed after compaction candidate was created"
                 transaction.pop("candidate_content", None)
                 _write_transaction(config, journal, transaction)
@@ -367,7 +367,7 @@ def compact_memory(
                 )
             _atomic_write_text(target, compacted_text, fsync_strict=config.mcp_fsync_strict)
             transaction["state"] = "committed"
-            transaction["finished_at"] = datetime.now(timezone.utc).isoformat()
+            transaction["finished_at"] = utc_now_iso()
             transaction.pop("candidate_content", None)
             _write_transaction(config, journal, transaction)
     except (OSError, UnicodeError, ValueError) as exc:
@@ -391,7 +391,7 @@ def compact_memory(
             "before": {"chars": original_chars, "tokens_est": original_tokens},
             "after": {"chars": compacted_chars, "tokens_est": compacted_tokens},
             "batch_id": backup_result.get("batch_id") if backup_result else None,
-            "applied_at": datetime.now(timezone.utc).isoformat(),
+            "applied_at": utc_now_iso(),
             },
         )
     except Exception as exc:  # noqa: BLE001 - the compact transaction is already committed

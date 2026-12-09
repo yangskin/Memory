@@ -142,6 +142,24 @@ def test_lease_guard_heartbeats_long_running_job(tmp_path: Path) -> None:
     assert finished["ok"] is True
 
 
+def test_key_document_job_remains_queued_after_audit_write_failure(repo: Path, monkeypatch) -> None:
+    config = load_config(repo)
+
+    def fail_append(_config, event_type, payload, *, status):
+        assert event_type == "key_document_rebuild_queued"
+        assert payload["targets"] == ["progress"]
+        assert status == "ok"
+        raise OSError("fixture disk full")
+
+    monkeypatch.setattr("servers.memory_server.memory_key_document_jobs.append_event", fail_append)
+    result = enqueue_key_document_rebuild(
+        config, targets=["progress"], user=None, renderer="deterministic", guard_prefer_llm=False,
+    )
+    assert result["ok"]
+    assert result["warnings"] == [{"code": "event_log_deferred", "message": "OSError: fixture disk full"}]
+    assert result["job_id"] in read_key_document_rebuild_jobs(config)["queue"]
+
+
 def test_lost_lease_requeues_key_document_job_instead_of_reporting_success(repo: Path, monkeypatch) -> None:
     config = load_config(repo)
     queued = enqueue_key_document_rebuild(

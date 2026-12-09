@@ -50,6 +50,40 @@ def test_cli_local_only_is_explicit_and_limited(monkeypatch, repo):
     assert code == 1 and result['error'] == 'invalid_local_only_command'
 
 
+@pytest.mark.parametrize("command,backend", [
+    ("retrieve-context", "memory_retrieve_context"),
+    ("important-memories", "memory_get_important_memories"),
+])
+@pytest.mark.parametrize("explicit", [False, True])
+def test_cli_retrieval_forwards_filters_to_its_own_backend(monkeypatch, repo, command, backend, explicit):
+    values = {
+        "query": "冰", "user": "Alice", "task_id": "T", "branch": "dev",
+        "include_scopes": ["personal", "project_shared"], "include_statuses": ["raw"],
+        "preferred_tags": ["mcp", "build"], "window_start": "2026-01-01", "window_end": "2026-02-02",
+        "system_area": "sound", "asset_paths": ["/A"], "map_names": ["M"], "plugin_names": ["P"],
+        "module_names": ["Mod"], "class_names": ["C"], "blueprint_paths": ["/BP"],
+        "top_k": 8, "max_chars": 100, "max_tokens": 20, "max_items": 3,
+        "facet_mode": "boost", "ranking_version": "v1",
+    }
+    argv = []
+    if explicit:
+        for key, value in values.items():
+            argv.extend(["--" + key.replace("_", "-"), ",".join(value) if isinstance(value, list) else str(value)])
+        expected = values
+    else:
+        expected = dict.fromkeys(values)
+        expected.update(facet_mode="hard", ranking_version="v2")
+
+    def capture(config, **filters):
+        assert config.repo_root == repo
+        return {"ok": True, "filters": filters}
+
+    monkeypatch.setattr(cli, backend, capture)
+    code, result = _run(monkeypatch, repo, command, *argv)
+    assert code == 0
+    assert result["filters"] == expected
+
+
 def test_cli_guard(monkeypatch: pytest.MonkeyPatch, repo: Path) -> None:
     code, payload = _run(monkeypatch, repo, "guard")
     assert code == 0

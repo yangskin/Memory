@@ -18,6 +18,7 @@ import re
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from .memory_time import utc_now_iso
 from .memory_compiler_cache import (
     find_compile_cache_entry,
     load_compile_cache_entries,
@@ -344,7 +345,7 @@ def write_compiled_view(
         return error_result("write_failed", f"failed to write compiled memory: {exc}")
 
     included_ids = [str(record.metadata.get("id")) for record in included]
-    used_at = datetime.now(timezone.utc).isoformat()
+    used_at = utc_now_iso()
     record_usage_stats(config, included, used_at, target=target)
     cache_path = config.repo_root / ".ai-memory" / "compile-cache" / cache_key(
         target,

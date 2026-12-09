@@ -6,7 +6,6 @@
 
 from __future__ import annotations
 
-import math
 import re
 from datetime import UTC, datetime, timedelta
 
@@ -15,9 +14,10 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
-from memory_hub.api.dependencies import effective_user_id, require_principal
+from memory_hub.api.dependencies import assert_project, effective_user_id, enforce_rate_limit as _enforce_rate_limit, require_principal
 from memory_hub.auth.permissions import Principal, author_auth_id
 from memory_hub.db.models import DeviceStatus
+from memory_hub.domain.timestamps import with_timezone as _aware
 from memory_hub.services.secret_scan import contains_secret
 
 router = APIRouter()
@@ -52,28 +52,9 @@ class DeviceStatusWrite(BaseModel):
     ttl_seconds: int = Field(default=300, ge=30, le=3600)
 
 
-def _aware(value: datetime) -> datetime:
-    return value if value.tzinfo else value.replace(tzinfo=UTC)
-
-
-def _assert_project(principal: Principal, project_id: str) -> None:
-    if principal.project_id != project_id:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "project access denied")
-
-
 def _assert_channel(channel: str) -> None:
     if channel not in DEVICE_STATUS_CHANNELS:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "unknown device status channel")
-
-
-def _enforce_rate_limit(request: Request, principal: Principal, category: str, limit: int) -> None:
-    decision = request.app.state.rate_limiter.check(principal.token_id, category, limit)
-    if not decision.allowed:
-        raise HTTPException(
-            status.HTTP_429_TOO_MANY_REQUESTS,
-            "rate limit exceeded",
-            headers={"Retry-After": str(max(1, math.ceil(decision.retry_after_seconds)))},
-        )
 
 
 def _item(row: DeviceStatus) -> dict[str, object]:
@@ -100,7 +81,7 @@ def _apply(row: DeviceStatus, payload: DeviceStatusWrite, user_id: str, now: dat
 def put_device_status(project_id: str, channel: str, payload: DeviceStatusWrite, request: Request,
                       principal: Principal = Depends(require_principal("events:write"))) -> dict[str, object]:
     """覆盖写入本凭据下该设备在该通道的唯一状态行；重复发送天然幂等。"""
-    _assert_project(principal, project_id)
+    assert_project(principal, project_id)
     _assert_channel(channel)
     if contains_secret(payload.content):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "device status appears to include secret material")
@@ -140,7 +121,7 @@ def list_device_status(project_id: str, request: Request, channel: str = Query(.
                        device_name: str | None = Query(None),
                        principal: Principal = Depends(require_principal("context:read"))) -> dict[str, object]:
     """返回该通道的状态行（含已过期行，由调用方判定新鲜度）；同名设备多行即身份冲突。"""
-    _assert_project(principal, project_id)
+    assert_project(principal, project_id)
     _assert_channel(channel)
     if device_name is not None and not re.fullmatch(_DEVICE_NAME, device_name):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "invalid device name")

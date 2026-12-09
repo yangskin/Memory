@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 
 from .memory_config import MemoryConfig
+from .memory_config import read_json_object as _read_state
 from .memory_events import get_current_user
 from .memory_locks import file_lock
 
@@ -46,16 +47,6 @@ _PHASE_LEVELS: dict[str, str] = {
 
 def _state_path(config: MemoryConfig) -> Path:
     return config.repo_root / _STATE_REL
-
-
-def _read_state(path: Path) -> dict[str, Any]:
-    if not path.is_file():
-        return {}
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return {}
-    return data if isinstance(data, dict) else {}
 
 
 def _write_state(path: Path, state: dict[str, Any]) -> None:

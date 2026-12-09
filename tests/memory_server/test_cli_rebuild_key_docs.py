@@ -21,18 +21,7 @@ import pytest
 from servers.memory_server import cli as memory_cli
 from servers.memory_server.memory_config import load_config
 from servers.memory_server.memory_records import memory_write_record
-
-
-@pytest.fixture(autouse=True)
-def _disable_llm(monkeypatch):
-    """Mirror test_key_documents fixture so 'auto' renderer never tries
-    to spin up a real LLM client during CLI tests."""
-    from servers.memory_server import memory_key_documents as mkd
-    monkeypatch.setattr(
-        mkd,
-        "_maybe_build_llm_client",
-        lambda: (None, {"ok": False, "error": "llm_unavailable", "message": "disabled in test"}),
-    )
+from memory_test_fixtures import disable_document_llm as _disable_llm
 
 
 def _run_cli(argv: list[str], capsys) -> tuple[int, dict]:

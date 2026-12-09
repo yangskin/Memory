@@ -13,6 +13,7 @@ import threading
 from typing import Any
 from weakref import WeakValueDictionary
 
+from .memory_time import utc_now_iso
 from .memory_backup import backup_files
 from .memory_board import (
     board_post,
@@ -434,10 +435,11 @@ def _run_distill_for_write(
         STATUS_OK,
         STATUS_TIMEOUT,
         STATUS_UNAVAILABLE,
+        require_llm_client,
         run_llm_capability,
     )
 
-    captured_at = datetime.now(timezone.utc).isoformat()
+    captured_at = utc_now_iso()
     raw_view = make_raw_record(
         record_id=raw_id,
         content=raw_content,
@@ -468,22 +470,11 @@ def _run_distill_for_write(
                 pass
         return {"distilled": distilled_payload, "usage": usage}
 
-    def _client_factory(_profile):
-        # Honour the legacy ``_build_llm_client`` seam so tests that
-        # monkey-patch it (and production callers that pre-built a client)
-        # keep working unchanged.
-        client, err = _build_llm_client()
-        if client is None:
-            from .memory_llm import LLMConfigError
-
-            raise LLMConfigError((err or {}).get("message") or "LLM client unavailable")
-        return client
-
     envelope = run_llm_capability(
         config,
         "distill_summary",
         _invoke,
-        client_factory=_client_factory,
+        client_factory=lambda _profile: require_llm_client(_build_llm_client()),
         # \u00a715.2-A legacy contract: ``distill=True`` is itself the opt-in
         # signal; we don't gate again on the capability flag.
         force_enabled=True,
@@ -563,6 +554,7 @@ def _run_recall_summarize(
         STATUS_FAILED,
         STATUS_TIMEOUT,
         STATUS_UNAVAILABLE,
+        require_llm_client,
         run_llm_capability,
     )
 
@@ -577,19 +569,11 @@ def _run_recall_summarize(
         outcome["__client"] = client
         return outcome
 
-    def _client_factory(_profile):
-        client, err = _build_llm_client()
-        if client is None:
-            from .memory_llm import LLMConfigError
-
-            raise LLMConfigError((err or {}).get("message") or "LLM client unavailable")
-        return client
-
     envelope = run_llm_capability(
         config,
         "summarize_recall",
         _invoke,
-        client_factory=_client_factory,
+        client_factory=lambda _profile: require_llm_client(_build_llm_client()),
         # Legacy: ``summarize=True`` is the explicit opt-in.
         force_enabled=True,
     )

@@ -72,7 +72,8 @@ LOCK_WAIT_SEC = MAX_REPAIR_SEC + 60.0
 REPAIR_HINT = (
     "run MCP/Memory/deploy.ps1 (offline-first: it installs from vendor/ with "
     "--no-index, then falls back to PyPI), or install into this component's own "
-    "virtual environment with `pip install -r requirements.txt --no-index "
+    "virtual environment with `python -m servers.memory_server.dependency_guard "
+    "--locked-pip install -r requirements.txt --no-index "
     "--find-links vendor`."
 )
 
@@ -535,7 +536,7 @@ class _RepairLock:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             fd = os.open(str(self.path), os.O_CREAT | os.O_RDWR)
         except OSError as exc:
-            _log(f"could not open the repair lock, proceeding without one: {exc}")
+            _log(f"could not open the repair lock; installation must be refused: {exc}")
             self.status = self.UNAVAILABLE
             return self.status
 
@@ -611,6 +612,92 @@ def _pip_is_available() -> bool:
         return False
 
 
+_INSTALL_BLOCKED = "installation blocked: "
+
+
+class _UnsafeInstallError(OSError):
+    """安装前无法确认环境可写，不能让 pip 先卸包再发现 DLL 被占用。"""
+
+
+def _native_site_root() -> Path:
+    return Path(sys.prefix) / "Lib" / "site-packages"
+
+
+class _NativeInstallGuard:
+    """Windows 原生包的只探测、不写入门禁；句柄保留到安装进程结束。
+
+    GENERIC_WRITE + OPEN_EXISTING 不修改字节。已加载的映像会拒绝这个请求，
+    持有写句柄期间也不能新建其映像映射。允许读写/删除共享，供 pip 正常搬移旧包。
+    不检查 venv 的 python.exe（当前安装器本身就需要它），也不停止任何使用者。
+    """
+
+    def __init__(self) -> None:
+        self._handles: list[Any] = []
+        self._kernel: Any = None
+
+    def __enter__(self) -> "_NativeInstallGuard":
+        if sys.platform != "win32":
+            return self
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            root = _native_site_root()
+            try:
+                root.stat()
+            except FileNotFoundError:
+                return self  # 全新环境没有原生包可被覆盖。
+            kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+                                          wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD,
+                                          wintypes.HANDLE]
+            kernel.CreateFileW.restype = wintypes.HANDLE
+            kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+            kernel.CloseHandle.restype = wintypes.BOOL
+            self._kernel = kernel
+            deadline = time.monotonic() + 15.0
+            entries = 0
+
+            def scan_error(error: OSError) -> None:
+                raise error
+
+            for directory, dirs, files in os.walk(root, onerror=scan_error, followlinks=False):
+                # 无法可靠限定扫描范围时拒绝，而不是忽略链接后声称已检查完毕。
+                for candidate in [Path(directory), *(Path(directory) / d for d in dirs)]:
+                    if candidate.lstat().st_file_attributes & 0x400:  # FILE_ATTRIBUTE_REPARSE_POINT
+                        raise OSError(f"reparse point in native package tree: {candidate}")
+                entries += len(dirs) + len(files)
+                if entries > 100_000 or time.monotonic() > deadline:
+                    raise OSError("native package scan exceeded its safety budget")
+                for name in files:
+                    path = Path(directory) / name
+                    if path.suffix.lower() not in {".dll", ".pyd"}:
+                        continue
+                    if path.lstat().st_file_attributes & 0x400:
+                        raise OSError(f"reparse point at native package: {path}")
+                    handle = kernel.CreateFileW(str(path), 0x40000000, 7, None, 3, 0, None)
+                    if handle == ctypes.c_void_p(-1).value:
+                        code = ctypes.get_last_error()
+                        raise OSError(f"native package is in use or not writable: {path} (WinError {code})")
+                    self._handles.append(handle)
+            return self
+        except (OSError, AttributeError) as exc:
+            self.__exit__(None, None, None)
+            raise _UnsafeInstallError(
+                _INSTALL_BLOCKED + str(exc) + "; no installer was started. Close clients using this "
+                "venv (including the current MCP if it imported native modules), then repair from "
+                "a fresh Python process with dependency_guard --locked-pip. No processes were stopped."
+            ) from exc
+        except BaseException:
+            self.__exit__(None, None, None)
+            raise
+
+    def __exit__(self, *_args: Any) -> None:
+        for handle in reversed(self._handles):
+            self._kernel.CloseHandle(handle)
+        self._handles.clear()
+
+
 def _clear_stale_pip_metadata() -> list[str]:
     """删掉"包目录已不存在"的 pip 元数据，返回被删的目录名。
 
@@ -644,16 +731,19 @@ def _clear_stale_pip_metadata() -> list[str]:
 def _run_ensurepip(timeout: float) -> tuple[bool, str]:
     """跑一次 `ensurepip --default-pip`。返回 (子进程是否成功, 诊断文本)。"""
     try:
-        proc = subprocess.run(
-            [sys.executable, "-m", "ensurepip", "--default-pip"],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=timeout,
-            stdin=subprocess.DEVNULL,
-            env=_pip_env(),
-        )
+        with _NativeInstallGuard():
+            proc = subprocess.run(
+                [sys.executable, "-m", "ensurepip", "--default-pip"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=timeout,
+                stdin=subprocess.DEVNULL,
+                env=_pip_env(),
+            )
+    except _UnsafeInstallError as exc:
+        return False, str(exc)
     except subprocess.TimeoutExpired:
         return False, f"ensurepip timed out after {timeout:.0f}s"
     except OSError as exc:
@@ -687,14 +777,18 @@ def ensure_pip(timeout: float = ENSUREPIP_TIMEOUT_SEC) -> tuple[bool, str, bool]
     _log("pip is missing from this venv; restoring it with ensurepip")
     ok, note = _run_ensurepip(timeout)
     if not ok:
-        return False, note, "could not run ensurepip" not in note
+        return False, note, not note.startswith(_INSTALL_BLOCKED) and "could not run ensurepip" not in note
     if _pip_is_available():
         return True, "restored pip with ensurepip", True
 
     # 实测过的一步：`ensurepip` 退出码 0，pip 依然不可导入。原因是残留的
     # `pip-*.dist-info` —— 它内部那个 pip 只看元数据，于是报"已满足"、什么都不装。
     # 这正是这一层的"元数据齐全但装不起来"，处理方式也一样：先让元数据别再撒谎。
-    stale = _clear_stale_pip_metadata()
+    try:
+        with _NativeInstallGuard():
+            stale = _clear_stale_pip_metadata()
+    except _UnsafeInstallError as exc:
+        return False, str(exc), True  # 前面已经运行过一次 ensurepip。
     if not stale:
         return False, "ensurepip reported success but pip is still not importable", True
 
@@ -713,17 +807,20 @@ def ensure_pip(timeout: float = ENSUREPIP_TIMEOUT_SEC) -> tuple[bool, str, bool]
 def _run_pip(args: list[str], timeout: float) -> tuple[bool, str]:
     """跑一次 pip，返回 (是否成功, 诊断文本)。绝不抛异常。"""
     try:
-        proc = subprocess.run(
-            [sys.executable, "-m", "pip", *args],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=timeout,
-            # pip 不需要也不应该继承 stdin：那是 MCP 的 JSON-RPC 通道。
-            stdin=subprocess.DEVNULL,
-            env=_pip_env(),
-        )
+        with _NativeInstallGuard():
+            proc = subprocess.run(
+                [sys.executable, "-m", "pip", *args],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=timeout,
+                # pip 不需要也不应该继承 stdin：那是 MCP 的 JSON-RPC 通道。
+                stdin=subprocess.DEVNULL,
+                env=_pip_env(),
+            )
+    except _UnsafeInstallError as exc:
+        return False, str(exc)
     except subprocess.TimeoutExpired:
         return False, f"pip timed out after {timeout:.0f}s: {' '.join(args)}"
     except OSError as exc:
@@ -842,6 +939,15 @@ def repair(
         result["error"] = f"requirements file not found: {req}"
         return result
 
+    # 在 ensurepip 或元数据清理之前先拒绝已占用环境；真正运行安装器时还会持句柄复查。
+    try:
+        with _NativeInstallGuard():
+            pass
+    except _UnsafeInstallError as exc:
+        result["blocked_reason"] = "native_environment_in_use"
+        result["error"] = str(exc)
+        return result
+
     result["attempted"] = True
     result["force_reinstall"] = force_reinstall
 
@@ -851,6 +957,8 @@ def repair(
     if pip_changed:
         result["steps"].append({"step": "ensure_pip", "ok": pip_ok, "detail": pip_note})
     if not pip_ok:
+        if pip_note.startswith(_INSTALL_BLOCKED):
+            result["blocked_reason"] = "native_environment_in_use"
         result["error"] = f"pip is unavailable and could not be restored: {pip_note}"
         return result
 
@@ -861,6 +969,13 @@ def repair(
 
     def install(force: bool) -> tuple[bool, Optional[str], Optional[str]]:
         """跑一轮"离线优先、失败回退 PyPI"的安装。返回 (是否成功, 方法, 错误)。"""
+        # 上一轮 import 检查也可能加载 DLL，因此强制重试必须重新过门禁。
+        try:
+            with _NativeInstallGuard():
+                pass
+        except _UnsafeInstallError as exc:
+            result["blocked_reason"] = "native_environment_in_use"
+            return False, None, str(exc)
         extra = ["--force-reinstall"] if force else []
         tag = "_forced" if force else ""
 
@@ -875,6 +990,9 @@ def repair(
             )
             if ok:
                 return True, "offline", None
+            if detail.startswith(_INSTALL_BLOCKED):
+                result["blocked_reason"] = "native_environment_in_use"
+                return False, None, detail
 
         if not allow_network:
             return False, None, "offline repair failed and network fallback is disabled"
@@ -887,6 +1005,9 @@ def repair(
         result["steps"].append({"step": f"install_online{tag}", "ok": ok, "detail": detail})
         if ok:
             return True, "online", None
+        if detail.startswith(_INSTALL_BLOCKED):
+            result["blocked_reason"] = "native_environment_in_use"
+            return False, None, detail
         return False, None, "both offline and online repair failed; see steps for pip output"
 
     ok, method, error = install(force_reinstall)
@@ -947,7 +1068,7 @@ def locked_repair(
     同一套 site-packages 跑 pip，而那正是这把锁要防的半安装状态。
 
     与自动路径的差别只有一处：抢到锁后照样装一遍，不会因为"别人刚修好"就跳过 —— 显式
-    重试是用户/LLM 主动要求的，pip 本身幂等，重装一次比让人怀疑命令没生效更好。
+    重试是用户/LLM 主动要求的，但仍必须先通过原生包占用门禁，不能以显式请求绕过。
     """
     lock = _RepairLock(
         lock_file if lock_file is not None else lock_path(),
@@ -977,6 +1098,11 @@ def locked_repair(
                 "interpreter": sys.executable,
                 "lock": lock_info,
             }
+
+        if status != _RepairLock.ACQUIRED:
+            return {"attempted": False, "repaired": False, "method": None, "steps": [],
+                    "error": "repair lock unavailable; refusing installation without mutual exclusion",
+                    "blocked_reason": "repair_lock_unavailable", "lock": lock_info}
 
         result = repair(
             requirements=requirements,
@@ -1164,6 +1290,10 @@ def ensure_dependencies(
             _log(outcome["blocked_reason"])
             return outcome
 
+        if status != _RepairLock.ACQUIRED:
+            outcome["blocked_reason"] = "repair lock unavailable; refusing installation without mutual exclusion"
+            return outcome
+
         started_at = time.time()
         # `repair()` 自己负责"装完 import 一遍、不行就 --force-reinstall 再来一次"，
         # 而且那两轮都在这把锁里 —— 升级逻辑不能挪到锁外，否则两轮安装之间锁是放开的，
@@ -1172,6 +1302,8 @@ def ensure_dependencies(
             requirements, allow_network=allow_network, verify_modules=probe_modules
         )
         outcome["repair"] = repair_result
+        if repair_result.get("blocked_reason"):
+            outcome["blocked_reason"] = repair_result["error"]
 
         _reset_metadata_caches()
         after = check_dependencies(requirements)
@@ -1296,25 +1428,33 @@ def _locked_pip(pip_args: list[str], wait_sec: float = DEFAULT_LOCKED_PIP_WAIT_S
             return LOCKED_PIP_BUSY_EXIT
         if lock.contended:
             _log(f"waited {lock.waited_sec:.1f}s for another process to finish installing")
+        if status != _RepairLock.ACQUIRED:
+            _log("repair lock unavailable; refusing installation without mutual exclusion")
+            return LOCKED_PIP_BUSY_EXIT
         try:
-            proc = subprocess.Popen(
-                [sys.executable, "-m", "pip", *pip_args],
-                stdin=subprocess.DEVNULL,
-                env=_pip_env(),
-            )
-        except OSError as exc:
-            _log(f"could not run pip: {exc}")
-            return 1
-        try:
-            return proc.wait(timeout=LOCKED_PIP_TIMEOUT_SEC)
-        except subprocess.TimeoutExpired:
-            _log(f"pip exceeded {LOCKED_PIP_TIMEOUT_SEC:.0f}s; terminating it and its children")
-            _kill_tree(proc)
-            try:
-                proc.wait(timeout=30)
-            except subprocess.TimeoutExpired:
-                pass
-            return 124  # 仿 Linux timeout，与 pip 自己的退出码区分开
+            with _NativeInstallGuard():
+                try:
+                    proc = subprocess.Popen(
+                        [sys.executable, "-m", "pip", *pip_args],
+                        stdin=subprocess.DEVNULL,
+                        env=_pip_env(),
+                    )
+                except OSError as exc:
+                    _log(f"could not run pip: {exc}")
+                    return 1
+                try:
+                    return proc.wait(timeout=LOCKED_PIP_TIMEOUT_SEC)
+                except subprocess.TimeoutExpired:
+                    _log(f"pip exceeded {LOCKED_PIP_TIMEOUT_SEC:.0f}s; terminating it and its children")
+                    _kill_tree(proc)
+                    try:
+                        proc.wait(timeout=30)
+                    except subprocess.TimeoutExpired:
+                        pass
+                    return 124  # 仿 Linux timeout，与 pip 自己的退出码区分开
+        except _UnsafeInstallError as exc:
+            _log(str(exc))
+            return LOCKED_PIP_BUSY_EXIT
     finally:
         lock.release()
 

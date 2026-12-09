@@ -44,3 +44,18 @@ function Resolve-MemoryTestPython {
 
     throw "No Python environment with pytest found. Run <MemoryRoot>/deploy.ps1 -InstallDev or install pytest into one of: $($candidates -join '; ')"
 }
+
+
+function Invoke-MemoryPytestFile {
+    param([Parameter(Mandatory)][string]$TestPath)
+
+    $memoryRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+    $venvPython = Resolve-MemoryTestPython -MemoryRoot $memoryRoot
+    Push-Location $memoryRoot
+    try {
+        & $venvPython -m pytest $TestPath -q
+    }
+    finally {
+        Pop-Location
+    }
+}

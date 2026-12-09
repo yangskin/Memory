@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from .memory_time import utc_now_iso as _now_text
 from .memory_config import MemoryConfig
 from .memory_events import get_current_user
 from .memory_identity import canonical_identity
@@ -25,10 +26,6 @@ _SECRET_PATTERNS = (
     re.compile(r"\bbearer\s+[A-Za-z0-9\-_=]+(?:\.[A-Za-z0-9\-_=]+){1,2}", re.IGNORECASE),
     re.compile(r"\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?)://[^\s:@]+:[^\s@]+@", re.IGNORECASE),
 )
-
-
-def _now_text() -> str:
-    return datetime.now(timezone.utc).isoformat()
 
 
 def _parse_time(value: Any) -> datetime | None:
@@ -156,7 +153,9 @@ def pending_board_posts(config: MemoryConfig, *, max_items: int = 20) -> list[di
     return pending[: max(1, min(100, int(max_items or 20)))]
 
 
-def claim_pending_board_posts(config: MemoryConfig, *, max_items: int = 20) -> list[dict[str, Any]]:
+def _claim_pending_board_items(
+    config: MemoryConfig, *, max_items: int, state_key: str, claimed_key: str, retry_key: str
+) -> list[dict[str, Any]]:
     path = _board_path(config)
     project_id = _project_id(config)
     now = datetime.now(timezone.utc)
@@ -169,17 +168,17 @@ def claim_pending_board_posts(config: MemoryConfig, *, max_items: int = 20) -> l
                 break
             if str(item.get("project_id") or "") != project_id:
                 continue
-            state = str(item.get("remote_sync") or "")
-            claim_time = _parse_time(item.get("remote_sync_claimed_at"))
+            state = str(item.get(state_key) or "")
+            claim_time = _parse_time(item.get(claimed_key))
             if state == "syncing" and claim_time is not None and claim_time > claim_before:
                 continue
             if state not in {"pending", "syncing"}:
                 continue
-            next_retry = _parse_time(item.get("remote_sync_next_retry_at"))
+            next_retry = _parse_time(item.get(retry_key))
             if next_retry is not None and next_retry > now:
                 continue
-            item["remote_sync"] = "syncing"
-            item["remote_sync_claimed_at"] = now.isoformat()
+            item[state_key] = "syncing"
+            item[claimed_key] = now.isoformat()
             item["remote_sync_updated_at"] = now.isoformat()
             claimed.append(dict(item))
         if claimed:
@@ -187,12 +186,16 @@ def claim_pending_board_posts(config: MemoryConfig, *, max_items: int = 20) -> l
     return claimed
 
 
-def mark_board_post_sync_failed(
-    config: MemoryConfig,
-    post_id: str,
-    error: str,
-    *,
-    retry_after_seconds: float | None = None,
+def claim_pending_board_posts(config: MemoryConfig, *, max_items: int = 20) -> list[dict[str, Any]]:
+    return _claim_pending_board_items(
+        config, max_items=max_items, state_key="remote_sync",
+        claimed_key="remote_sync_claimed_at", retry_key="remote_sync_next_retry_at",
+    )
+
+
+def _mark_board_sync_failed(
+    config: MemoryConfig, post_id: str, error: str, *, state_key: str, detail_prefix: str,
+    retry_after_seconds: float | None,
 ) -> dict[str, Any] | None:
     path = _board_path(config)
     target = str(post_id or "").strip()
@@ -202,17 +205,30 @@ def mark_board_post_sync_failed(
         for item in posts:
             if str(item.get("post_id") or "") != target:
                 continue
-            attempts = int(item.get("remote_sync_attempts") or 0) + 1
+            attempts = int(item.get(f"{detail_prefix}_attempts") or 0) + 1
             delay = retry_after_seconds if retry_after_seconds is not None else min(
                 BOARD_SYNC_MAX_BACKOFF_SECONDS, 2 ** min(attempts, 8)
             )
-            item["remote_sync"] = "pending"
-            item["remote_sync_attempts"] = attempts
-            item["remote_sync_last_error"] = str(error or "remote_sync_failed")[:1000]
-            item["remote_sync_next_retry_at"] = (now + timedelta(seconds=max(1.0, float(delay)))).isoformat()
+            item[state_key] = "pending"
+            item[f"{detail_prefix}_attempts"] = attempts
+            item[f"{detail_prefix}_last_error"] = str(error or "remote_sync_failed")[:1000]
+            item[f"{detail_prefix}_next_retry_at"] = (now + timedelta(seconds=max(1.0, float(delay)))).isoformat()
             item["remote_sync_updated_at"] = now.isoformat()
             return _rewrite_posts_locked(path, posts)
     return error_result("not_found", f"post not found: {target}")
+
+
+def mark_board_post_sync_failed(
+    config: MemoryConfig,
+    post_id: str,
+    error: str,
+    *,
+    retry_after_seconds: float | None = None,
+) -> dict[str, Any] | None:
+    return _mark_board_sync_failed(
+        config, post_id, error, state_key="remote_sync", detail_prefix="remote_sync",
+        retry_after_seconds=retry_after_seconds,
+    )
 
 
 def remote_board_post_id(config: MemoryConfig, local_post_id: str | None) -> str | None:
@@ -266,34 +282,10 @@ def pending_board_resolves(config: MemoryConfig, *, max_items: int = 20) -> list
 
 
 def claim_pending_board_resolves(config: MemoryConfig, *, max_items: int = 20) -> list[dict[str, Any]]:
-    path = _board_path(config)
-    project_id = _project_id(config)
-    now = datetime.now(timezone.utc)
-    claim_before = now - timedelta(seconds=BOARD_SYNC_CLAIM_TTL_SECONDS)
-    claimed: list[dict[str, Any]] = []
-    with file_lock(config.repo_root, path):
-        posts = _load_posts(path)
-        for item in posts:
-            if len(claimed) >= max(1, min(100, int(max_items or 20))):
-                break
-            if str(item.get("project_id") or "") != project_id:
-                continue
-            state = str(item.get("remote_resolve_sync") or "")
-            claim_time = _parse_time(item.get("remote_resolve_claimed_at"))
-            if state == "syncing" and claim_time is not None and claim_time > claim_before:
-                continue
-            if state not in {"pending", "syncing"}:
-                continue
-            next_retry = _parse_time(item.get("remote_resolve_next_retry_at"))
-            if next_retry is not None and next_retry > now:
-                continue
-            item["remote_resolve_sync"] = "syncing"
-            item["remote_resolve_claimed_at"] = now.isoformat()
-            item["remote_sync_updated_at"] = now.isoformat()
-            claimed.append(dict(item))
-        if claimed:
-            _rewrite_posts_locked(path, posts)
-    return claimed
+    return _claim_pending_board_items(
+        config, max_items=max_items, state_key="remote_resolve_sync",
+        claimed_key="remote_resolve_claimed_at", retry_key="remote_resolve_next_retry_at",
+    )
 
 
 def mark_board_resolve_sync_failed(
@@ -303,25 +295,10 @@ def mark_board_resolve_sync_failed(
     *,
     retry_after_seconds: float | None = None,
 ) -> dict[str, Any] | None:
-    path = _board_path(config)
-    target = str(post_id or "").strip()
-    now = datetime.now(timezone.utc)
-    with file_lock(config.repo_root, path):
-        posts = _load_posts(path)
-        for item in posts:
-            if str(item.get("post_id") or "") != target:
-                continue
-            attempts = int(item.get("remote_resolve_attempts") or 0) + 1
-            delay = retry_after_seconds if retry_after_seconds is not None else min(
-                BOARD_SYNC_MAX_BACKOFF_SECONDS, 2 ** min(attempts, 8)
-            )
-            item["remote_resolve_sync"] = "pending"
-            item["remote_resolve_attempts"] = attempts
-            item["remote_resolve_last_error"] = str(error or "remote_sync_failed")[:1000]
-            item["remote_resolve_next_retry_at"] = (now + timedelta(seconds=max(1.0, float(delay)))).isoformat()
-            item["remote_sync_updated_at"] = now.isoformat()
-            return _rewrite_posts_locked(path, posts)
-    return error_result("not_found", f"post not found: {target}")
+    return _mark_board_sync_failed(
+        config, post_id, error, state_key="remote_resolve_sync", detail_prefix="remote_resolve",
+        retry_after_seconds=retry_after_seconds,
+    )
 
 
 def cache_remote_board_items(config: MemoryConfig, items: list[dict[str, Any]]) -> None:

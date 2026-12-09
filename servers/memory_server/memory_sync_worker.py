@@ -10,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Callable
 
+from .memory_time import utc_now_iso
 from .memory_sync_client import MemoryHubClient
 from .memory_sync_config import SharedMemoryConfig
 from .memory_sync_store import SyncStore
@@ -156,7 +157,7 @@ class MemorySyncWorker:
             for row in rows:
                 event_id = str(row["event_id"])
                 if event_id not in acknowledged | rejected_ids:
-                    store.retry(event_id, "unacknowledged_response", datetime.now(UTC).isoformat())
+                    store.retry(event_id, "unacknowledged_response", utc_now_iso())
         elif status in {400, 401, 403, 404, 413, 422}:
             for row in rows:
                 store.reject(str(row["event_id"]), str(response.get("error") or f"http_{status}"))

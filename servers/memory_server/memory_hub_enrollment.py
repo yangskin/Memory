@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import csv
 from dataclasses import asdict, replace
-from datetime import UTC, datetime
 import hashlib
 import json
 import os
@@ -17,6 +16,7 @@ from urllib.parse import urlsplit
 from urllib.request import build_opener, HTTPSHandler, HTTPRedirectHandler, Request
 from uuid import uuid4
 
+from .memory_time import utc_now_iso
 from .memory_config import load_config, local_hub_credentials_path
 from .memory_device import DeviceNameError, device_name as local_device_name
 from .memory_locks import file_lock
@@ -104,15 +104,20 @@ def _probe(config, send):
         except DeviceNameError:
             raise EnrollmentError("invalid_device_name") from None
         if device_name is None:
-            # 迁移前签发的凭据：以本机计算机名自动完成一次性绑定，无需人工步骤。
-            bound = send(config, "POST", "/device-binding", {"device_name": local})
-            if bound.get("ok") is not True or bound.get("device_name") != local:
-                raise EnrollmentError("device_binding_failed")
-            device_name = local
+            if config.legacy_shared_credential:
+                # 共享凭据不能绑定，也不发请求；任务命令不可用，但不阻断记忆接入。
+                task_commands, identity = False, "shared_credential_not_bindable"
+            else:
+                # 迁移前签发的凭据：以本机计算机名自动完成一次性绑定，无需人工步骤。
+                bound = send(config, "POST", "/device-binding", {"device_name": local})
+                if bound.get("ok") is not True or bound.get("device_name") != local:
+                    raise EnrollmentError("device_binding_failed")
+                device_name = local
         elif not isinstance(device_name, str) or not device_name:
             raise EnrollmentError("invalid_hub_response")
-        # 名字不一致不阻断记忆接入，只让任务操作明确失败（电脑改名后需重新注册）。
-        identity = "ok" if device_name == local else "device_identity_mismatch"
+        if identity == "unsupported":
+            # 名字不一致不阻断记忆接入，只让任务操作明确失败（电脑改名后需重新注册）。
+            identity = "ok" if device_name == local else "device_identity_mismatch"
     # Exercise actual read routes, not just a declaration of scopes.
     board = send(config, "POST", "/board/query", {"filter": "unresolved", "max_items": 1})
     tasks = send(config, "GET", "/tasks?limit=1")
@@ -125,7 +130,7 @@ def _probe(config, send):
     if snapshot is not None and not isinstance(snapshot, dict):
         raise EnrollmentError("invalid_hub_response")
     generated_at = (snapshot or {}).get("generated_at")
-    return {"status": "ready", "checks": list(required), "checked_at": datetime.now(UTC).isoformat(),
+    return {"status": "ready", "checks": list(required), "checked_at": utc_now_iso(),
             "task_commands": task_commands, "device_name": device_name, "device_identity": identity,
             "project_brief_available": bool(snapshot),
             "project_brief_generated_at": generated_at if isinstance(generated_at, str) else None}

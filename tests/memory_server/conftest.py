@@ -12,11 +12,26 @@ import pytest
 MEMORY_ROOT = Path(__file__).resolve().parents[2]
 if str(MEMORY_ROOT) not in sys.path:
     sys.path.insert(0, str(MEMORY_ROOT))
+TEST_ROOT = str(Path(__file__).resolve().parent)
+if TEST_ROOT not in sys.path:
+    sys.path.append(TEST_ROOT)
+
+from memory_test_fixtures import write_utf8_text as _write
 
 
-def _write(path: Path, content: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(content, encoding="utf-8")
+@pytest.fixture()
+def workspace(tmp_path: Path) -> Path:
+    (tmp_path / "memory-bank").mkdir()
+    (tmp_path / "memory-bank/notes.md").write_text("# initial\n", encoding="utf-8")
+    (tmp_path / ".ai-context").mkdir()
+    (tmp_path / ".ai-context/current-task.md").write_text(
+        "# Task\n## Task\n- t\n## Goal / Done Definition\n- g\n"
+        "## Current status\n- s\n## Relevant files / assets\n- x\n"
+        "## Constraints\n- c\n## Latest attempts\n- a\n## Next planned step\n- n\n",
+        encoding="utf-8",
+    )
+    (tmp_path / ".ai-memory").mkdir()
+    return tmp_path
 
 
 @pytest.fixture(autouse=True)

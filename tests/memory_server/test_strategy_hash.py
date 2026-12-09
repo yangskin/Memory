@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 from servers.memory_server.memory_auto_maintenance import run_if_due
-from servers.memory_server.memory_config import load_config
 from servers.memory_server.memory_events import append_event
 from servers.memory_server.memory_maintenance import memory_health_check
 from servers.memory_server.memory_strategy_hash import (
@@ -14,16 +12,7 @@ from servers.memory_server.memory_strategy_hash import (
     detect_strategy_drift,
     latest_recorded_hash,
 )
-
-
-def _bootstrap(tmp_path: Path) -> object:
-    (tmp_path / "memory-bank").mkdir()
-    (tmp_path / ".ai-memory").mkdir()
-    (tmp_path / ".ai-memory" / "config.json").write_text(
-        json.dumps({"allowed_roots": ["memory-bank"]}), encoding="utf-8"
-    )
-    (tmp_path / "memory-bank" / "seed.md").write_text("# seed\n", encoding="utf-8")
-    return load_config(tmp_path)
+from memory_test_fixtures import bootstrap_seed_workspace as _bootstrap
 
 
 def test_current_hash_is_stable_and_short() -> None:

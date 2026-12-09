@@ -13,11 +13,7 @@ from servers.memory_server.memory_maintenance import (
 from servers.memory_server.memory_record_index import memory_rebuild_index, memory_search_records, memory_update_index
 from servers.memory_server.memory_records import memory_write_record, parse_record_markdown
 from servers.memory_server.server import _build_tools, _dispatch_tool
-
-
-def _write(path: Path, content: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(content, encoding="utf-8")
+from memory_test_fixtures import write_utf8_text as _write
 
 
 def test_compile_updates_last_used_at_and_writes_cache_manifest(repo: Path) -> None:

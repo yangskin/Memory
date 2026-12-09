@@ -160,3 +160,21 @@ def test_write_same_record_round_trip(tmp_path):
     # No leftover tmp files in record dir.
     leftovers = list(abs_path.parent.glob(".*.tmp"))
     assert leftovers == []
+
+
+def test_utc_record_timestamp_wire_format(monkeypatch):
+    from datetime import datetime, timezone
+    from servers.memory_server import memory_time
+
+    for fixed, expected in (
+        (datetime(2024, 2, 29, tzinfo=timezone.utc), "2024-02-29T00:00:00+00:00"),
+        (datetime(2024, 2, 29, microsecond=9, tzinfo=timezone.utc), "2024-02-29T00:00:00.000009+00:00"),
+    ):
+        class Clock:
+            @staticmethod
+            def now(zone):
+                assert zone is timezone.utc
+                return fixed
+
+        monkeypatch.setattr(memory_time, "datetime", Clock)
+        assert memory_time.utc_now_iso() == expected

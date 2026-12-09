@@ -14,8 +14,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from memory_hub.api.main import create_app
-from memory_hub.auth.tokens import create_token
-from memory_hub.db.models import AccessToken, BriefHead, BriefJob, BriefSnapshot, MemoryEvent
+from memory_hub.db.models import BriefHead, BriefJob, BriefSnapshot, MemoryEvent
 
 
 pytestmark = pytest.mark.skipif(not os.getenv("MEMORY_HUB_DATABASE_URL"), reason="requires PostgreSQL")
@@ -36,21 +35,6 @@ def _event(event_id: str, *, scope: str, content: str, user_id: str = "alice") -
         "occurred_at": datetime.now(UTC).isoformat(),
         "content_hash": "sha256:" + "a" * 64,
     }
-
-
-def _seed_token(app, *, user_id: str = "alice", scopes: list[str] | None = None, project_id: str = "project-a") -> str:
-    token_id, raw_token, secret_hash = create_token()
-    with app.state.session_factory() as session:
-        session.add(AccessToken(
-            token_id=token_id,
-            token_secret_hash=secret_hash,
-            token_prefix=raw_token[:20],
-            user_id=user_id,
-            project_id=project_id,
-            scopes=scopes or ["events:write", "context:read"],
-        ))
-        session.commit()
-    return raw_token
 
 
 def _seed_brief(app, *, project_id: str = "project-a") -> None:
@@ -86,10 +70,10 @@ def _seed_brief(app, *, project_id: str = "project-a") -> None:
         session.commit()
 
 
-def test_shared_feed_returns_only_project_visible_events() -> None:
+def test_shared_feed_returns_only_project_visible_events(seed_token) -> None:
     app = create_app()
     project_id = f"project-{uuid4().hex}"
-    raw_token = _seed_token(app, project_id=project_id)
+    raw_token = seed_token(app, project_id=project_id)
     client = TestClient(app)
     headers = {"Authorization": f"Bearer {raw_token}", "X-Memory-User-ID": "alice"}
     payload = {"events": [
@@ -113,10 +97,10 @@ def test_shared_feed_returns_only_project_visible_events() -> None:
     assert "alice secret note" not in contents
 
 
-def test_shared_feed_excludes_other_users_private_events() -> None:
+def test_shared_feed_excludes_other_users_private_events(seed_token) -> None:
     app = create_app()
     project_id = f"project-{uuid4().hex}"
-    raw_token = _seed_token(app, user_id="bob", project_id=project_id)
+    raw_token = seed_token(app, user_id="bob", project_id=project_id)
     client = TestClient(app)
     headers = {"Authorization": f"Bearer {raw_token}", "X-Memory-User-ID": "bob"}
     payload = {"events": [
@@ -132,10 +116,10 @@ def test_shared_feed_excludes_other_users_private_events() -> None:
     assert all(event["content_markdown"] != "bob private note" for event in events)
 
 
-def test_shared_feed_returns_latest_shared_events_when_current_window_is_empty() -> None:
+def test_shared_feed_returns_latest_shared_events_when_current_window_is_empty(seed_token) -> None:
     app = create_app()
     project_id = f"project-{uuid4().hex}"
-    raw_token = _seed_token(app, project_id=project_id)
+    raw_token = seed_token(app, project_id=project_id)
     old_time = datetime.now(UTC) - timedelta(hours=13)
     with app.state.session_factory() as session:
         session.add_all([
@@ -156,10 +140,10 @@ def test_shared_feed_returns_latest_shared_events_when_current_window_is_empty()
     assert [event["content_markdown"] for event in body["events"]] == ["retained shared note"]
 
 
-def test_shared_feed_ignores_empty_shared_checkpoints() -> None:
+def test_shared_feed_ignores_empty_shared_checkpoints(seed_token) -> None:
     app = create_app()
     project_id = f"project-{uuid4().hex}"
-    raw_token = _seed_token(app, project_id=project_id)
+    raw_token = seed_token(app, project_id=project_id)
     now = datetime.now(UTC)
     with app.state.session_factory() as session:
         session.add_all([
@@ -180,10 +164,10 @@ def test_shared_feed_ignores_empty_shared_checkpoints() -> None:
     assert [event["content_markdown"] for event in body["events"]] == ["retained shared note"]
 
 
-def test_shared_feed_ignores_task_sync_event_bodies() -> None:
+def test_shared_feed_ignores_task_sync_event_bodies(seed_token) -> None:
     app = create_app()
     project_id = f"project-{uuid4().hex}"
-    raw_token = _seed_token(app, project_id=project_id)
+    raw_token = seed_token(app, project_id=project_id)
     now = datetime.now(UTC)
     with app.state.session_factory() as session:
         session.add_all([
@@ -202,10 +186,10 @@ def test_shared_feed_ignores_task_sync_event_bodies() -> None:
     assert [event["content_markdown"] for event in response.json()["events"]] == ["retained shared note"]
 
 
-def test_shared_feed_includes_project_brief() -> None:
+def test_shared_feed_includes_project_brief(seed_token) -> None:
     app = create_app()
     project_id = f"project-{uuid4().hex}"
-    raw_token = _seed_token(app, scopes=["context:read"], project_id=project_id)
+    raw_token = seed_token(app, scopes=["context:read"], project_id=project_id)
     _seed_brief(app, project_id=project_id)
     client = TestClient(app)
 
@@ -246,10 +230,10 @@ def test_shared_feed_requires_auth() -> None:
         ("completed", None, None, "ready"),
     ],
 )
-def test_shared_feed_exposes_safe_project_brief_job_status(status, error, lease_seconds, expected) -> None:
+def test_shared_feed_exposes_safe_project_brief_job_status(seed_token, status, error, lease_seconds, expected) -> None:
     app = create_app()
     project_id = f"brief-status-{uuid4().hex}"
-    token = _seed_token(app, project_id=project_id)
+    token = seed_token(app, project_id=project_id)
     now = datetime.now(UTC)
     retry_at = now + timedelta(hours=1)
     with app.state.session_factory() as session:
@@ -268,10 +252,10 @@ def test_shared_feed_exposes_safe_project_brief_job_status(status, error, lease_
     assert "private-error-details" not in response.text and "HTTPStatusError" not in response.text
 
 
-def test_shared_feed_counts_visible_pending_rows_and_honors_processed_watermark() -> None:
+def test_shared_feed_counts_visible_pending_rows_and_honors_processed_watermark(seed_token) -> None:
     app = create_app()
     project_id = f"brief-lag-{uuid4().hex}"
-    token = _seed_token(app, project_id=project_id)
+    token = seed_token(app, project_id=project_id)
     _seed_brief(app, project_id=project_id)
     now = datetime.now(UTC)
     with app.state.session_factory() as session:
@@ -314,19 +298,19 @@ def test_shared_feed_counts_visible_pending_rows_and_honors_processed_watermark(
     assert second["freshness"]["project_brief_status"]["state"] == "ready"
 
 
-def test_shared_feed_requires_context_read_scope() -> None:
+def test_shared_feed_requires_context_read_scope(seed_token) -> None:
     app = create_app()
     project_id = f"project-{uuid4().hex}"
-    raw_token = _seed_token(app, scopes=["events:write"], project_id=project_id)
+    raw_token = seed_token(app, scopes=["events:write"], project_id=project_id)
     client = TestClient(app)
     response = client.post("/v1/shared-feed", headers={"Authorization": f"Bearer {raw_token}"}, json={})
     assert response.status_code == 403
 
 
-def test_shared_feed_ignores_forged_project_in_body() -> None:
+def test_shared_feed_ignores_forged_project_in_body(seed_token) -> None:
     app = create_app()
     project_id = f"project-{uuid4().hex}"
-    raw_token = _seed_token(app, scopes=["context:read"], project_id=project_id)
+    raw_token = seed_token(app, scopes=["context:read"], project_id=project_id)
     client = TestClient(app)
     response = client.post("/v1/shared-feed", headers={"Authorization": f"Bearer {raw_token}"}, json={"project_id": "project-b"})
     assert response.status_code == 422  # extra="forbid" rejects forged fields

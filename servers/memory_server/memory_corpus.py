@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from .memory_frontmatter import first_heading
 from .memory_config import MemoryConfig
 from .memory_compactor import _compact_warm_context
 from .memory_record_io import iter_parsed_records
@@ -46,14 +47,6 @@ class CompilableRecord:
 
 
 # ── Title / body helpers ────────────────────────────────────────────────
-
-
-def first_heading(body: str) -> str:
-    for line in body.splitlines():
-        stripped = line.strip()
-        if stripped.startswith("#"):
-            return stripped.lstrip("#").strip()
-    return "Untitled Record"
 
 
 def body_without_title(body: str, title: str) -> str:

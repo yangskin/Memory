@@ -127,7 +127,7 @@ def _is_local_or_runtime(root: Path, path: Path) -> bool:
     if path.name in LOCAL_ONLY_NAMES:
         return True
     relative = path.relative_to(root)
-    return relative.parts[0] == "local" or any(part in IGNORED_DIRS or part == ".ai-memory" for part in relative.parts)
+    return relative.parts[0] in {"local", "memory-bank", ".ai-context"} or any(part in IGNORED_DIRS or part == ".ai-memory" for part in relative.parts)
 
 
 def _source_files(root: Path, tracked: set[Path]) -> set[Path]:
@@ -190,7 +190,7 @@ def audit(root: Path | None = None, *, tracked_files: set[Path] | None = None) -
     for path in sorted(tracked):
         relative = path.relative_to(root)
         is_local_config = path.name in LOCAL_ONLY_NAMES
-        in_runtime_dir = relative.parts[0] == "local" or any(part in FORBIDDEN_TRACKED_PARTS for part in relative.parts)
+        in_runtime_dir = relative.parts[0] in {"local", "memory-bank", ".ai-context"} or any(part in FORBIDDEN_TRACKED_PARTS for part in relative.parts)
         if is_local_config or in_runtime_dir:
             failures.append(f"tracked local/runtime path: {relative.as_posix()}")
 

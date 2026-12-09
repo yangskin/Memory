@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import datetime, timezone
 from typing import Any, Iterable
 
+from .memory_time import utc_now_iso
 from .memory_config import MemoryConfig
 from .memory_corpus import first_heading
 from .memory_llm_runner import run_llm_capability
@@ -561,7 +561,7 @@ def publish_reflection_proposal(
             authoritative=False,
             replaceable=True,
             model=model,
-            distilled_at=datetime.now(timezone.utc).isoformat(),
+            distilled_at=utc_now_iso(),
         )
     if result.get("ok"):
         from .memory_sync_enqueue import enqueue_shared_record

@@ -16,6 +16,7 @@ from .memory_budget import (  # P1-D: shared budget primitives
 )
 from .memory_compiler import load_compile_cache_entries
 from .memory_config import MemoryConfig
+from .memory_config import normalize_string_list as _normalize_list
 from .memory_identity import canonical_identity
 from .memory_corpus import CompilableRecord, compact_body as _compact_body, iter_compilable_records as _iter_records
 from .memory_events import append_event
@@ -111,12 +112,6 @@ def _vector_supplement(
         if score > best.get(rid, 0.0):
             best[rid] = score
     return best
-
-
-def _normalize_list(value: list[str] | None) -> list[str]:
-    if not isinstance(value, list):
-        return []
-    return [str(item).strip() for item in value if str(item).strip()]
 
 
 def _record_time(record: CompilableRecord) -> datetime | None:

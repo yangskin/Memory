@@ -12,20 +12,10 @@ from servers.memory_server.memory_baseline import (
     load_baseline,
     write_baseline,
 )
-from servers.memory_server.memory_config import load_config
 from servers.memory_server.memory_locks import file_lock, is_lock_sidecar_stale
 from servers.memory_server.memory_maintenance import memory_health_check
 from servers.memory_server.memory_records import memory_write_record
-
-
-def _bootstrap(tmp_path: Path) -> object:
-    (tmp_path / "memory-bank").mkdir()
-    (tmp_path / ".ai-memory").mkdir()
-    (tmp_path / ".ai-memory" / "config.json").write_text(
-        json.dumps({"allowed_roots": ["memory-bank"]}), encoding="utf-8"
-    )
-    (tmp_path / "memory-bank" / "seed.md").write_text("# seed\n", encoding="utf-8")
-    return load_config(tmp_path)
+from memory_test_fixtures import bootstrap_seed_workspace as _bootstrap
 
 
 # ── P2-1: scale baseline ───────────────────────────────────────────────

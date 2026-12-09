@@ -22,6 +22,237 @@ from servers.memory_server import dependency_fallback as fb
 from servers.memory_server import dependency_guard as dg
 
 
+@pytest.fixture(autouse=True)
+def _native_packages_are_test_local(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(dg, "_native_site_root", lambda: tmp_path / "site-packages")
+
+
+@pytest.fixture(params=["current", "child"])
+def loaded_native_package(request, tmp_path, monkeypatch):
+    """真实加载临时 DLL；不占用或替换正在使用的 Memory venv 文件。"""
+    if sys.platform != "win32":
+        pytest.skip("Windows 映像占用测试")
+    import ctypes
+    import os
+    import shutil
+    from _ctypes import FreeLibrary
+
+    root = tmp_path / "site-packages"
+    binary = root / "probe" / "probe.dll"
+    binary.parent.mkdir(parents=True)
+    shutil.copy2(Path(os.environ["SystemRoot"]) / "System32" / "version.dll", binary)
+    metadata = root / "probe-1.dist-info" / "METADATA"
+    metadata.parent.mkdir()
+    metadata.write_text("Name: probe\nVersion: 1\n", encoding="utf-8")
+    before = {p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+    child = None
+    library = None
+    try:
+        if request.param == "child":
+            child = subprocess.Popen(
+                [sys.executable, "-c", "import ctypes,sys; x=ctypes.WinDLL(sys.argv[1]); "
+                 "print('ready',flush=True); sys.stdin.read(1)", str(binary)],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                text=True, creationflags=subprocess.CREATE_NO_WINDOW,
+            )
+            assert child.stdout.readline().strip() == "ready"
+        else:
+            library = ctypes.WinDLL(str(binary))
+        yield root, before
+    finally:
+        if child is not None:
+            child.communicate("x", timeout=10)
+            assert child.returncode == 0
+        if library is not None:
+            FreeLibrary(library._handle)
+
+
+@pytest.mark.parametrize("entry", ["auto", "repair", "locked_repair", "pip", "locked_pip", "ensurepip"])
+def test_loaded_native_package_blocks_all_installers_without_mutation(
+    entry, loaded_native_package, tmp_path, monkeypatch,
+):
+    root, before = loaded_native_package
+    monkeypatch.setattr(dg, "is_isolated_env", lambda: True)
+    monkeypatch.setattr(dg, "in_expected_venv", lambda: True)
+    monkeypatch.setattr(dg, "lock_path", lambda: tmp_path / "install.lock")
+    monkeypatch.setattr(dg, "ensure_pip", lambda: pytest.fail("must block before ensurepip/metadata cleanup"))
+    monkeypatch.setattr(dg.subprocess, "run", lambda *a, **k: pytest.fail("must not start installer"))
+    monkeypatch.setattr(dg.subprocess, "Popen", lambda *a, **k: pytest.fail("must not start installer"))
+    if entry == "auto":
+        monkeypatch.delenv(dg._ATTEMPT_ENV, raising=False)
+        monkeypatch.setattr(dg, "check_dependencies", lambda *a: {"status": "missing"})
+        result = dg.ensure_dependencies(
+            _requirements(tmp_path, "mcp>=1.29\n"), state_file=tmp_path / "state.json", probe_modules=(),
+        )
+        assert not result["ok"] and "probe.dll" in result["blocked_reason"]
+        assert not result["repair"]["attempted"]
+    elif entry in {"repair", "locked_repair"}:
+        result = getattr(dg, entry)(requirements=_requirements(tmp_path, "mcp>=1.29\n"), force_reinstall=True)
+        assert not result["attempted"] and not result["repaired"]
+        assert result["blocked_reason"] == "native_environment_in_use"
+        assert "probe.dll" in result["error"]
+    elif entry == "locked_pip":
+        assert dg._locked_pip(["install", "--force-reinstall", "probe"]) == 75
+    else:
+        ok, detail = (dg._run_pip(["install", "--force-reinstall", "probe"], 1)
+                      if entry == "pip" else dg._run_ensurepip(1))
+        assert not ok and detail.startswith(dg._INSTALL_BLOCKED)
+    after = {p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+    assert after == before, "不能先删元数据或搬移 DLL，再报告占用"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows 原生安装门禁")
+def test_guard_prevents_new_image_load_and_releases_handles(tmp_path):
+    import ctypes
+    import os
+    import shutil
+    from _ctypes import FreeLibrary
+
+    root = tmp_path / "site-packages"
+    root.mkdir()
+    binary = root / "probe.dll"
+    shutil.copy2(Path(os.environ["SystemRoot"]) / "System32/version.dll", binary)
+    with dg._NativeInstallGuard():
+        with pytest.raises(OSError):
+            ctypes.WinDLL(str(binary))
+    library = ctypes.WinDLL(str(binary))
+    FreeLibrary(library._handle)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows 原生安装门禁")
+def test_scan_failure_releases_already_opened_handles(tmp_path, monkeypatch):
+    import ctypes
+    import os
+    import shutil
+    from _ctypes import FreeLibrary
+
+    root = tmp_path / "site-packages"
+    root.mkdir()
+    binary = root / "probe.dll"
+    shutil.copy2(Path(os.environ["SystemRoot"]) / "System32/version.dll", binary)
+    def broken_walk(*args, **kwargs):
+        yield str(root), [], [binary.name]
+        raise PermissionError("cannot inspect remaining packages")
+    monkeypatch.setattr(dg.os, "walk", broken_walk)
+    with pytest.raises(dg._UnsafeInstallError, match="cannot inspect remaining packages"):
+        with dg._NativeInstallGuard():
+            pytest.fail("incomplete scan must not allow installation")
+    library = ctypes.WinDLL(str(binary))
+    FreeLibrary(library._handle)
+
+
+def test_non_windows_guard_does_not_scan(monkeypatch):
+    monkeypatch.setattr(dg.sys, "platform", "linux")
+    monkeypatch.setattr(dg, "_native_site_root", lambda: pytest.fail("Windows-only scan"))
+    with dg._NativeInstallGuard():
+        pass
+
+
+def test_blocked_ensurepip_reports_no_environment_change(monkeypatch):
+    monkeypatch.setattr(dg, "_pip_is_available", lambda: False)
+    monkeypatch.setattr(dg, "is_isolated_env", lambda: True)
+    monkeypatch.setattr(dg, "_run_ensurepip", lambda _: (False, dg._INSTALL_BLOCKED + "busy"))
+    monkeypatch.setattr(dg, "_clear_stale_pip_metadata", lambda: pytest.fail("must not clear metadata"))
+    ok, note, changed = dg.ensure_pip()
+    assert not ok and not changed and note.startswith(dg._INSTALL_BLOCKED)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows 原生安装门禁")
+def test_guard_allows_real_offline_wheel_replacement_when_unused(tmp_path):
+    """不是只测拒绝：真实 pip --target 升级仍能搬移受保护的旧文件。"""
+    import os
+    import shutil
+    import zipfile
+
+    root = tmp_path / "site-packages"
+    package = root / "guard_probe"
+    package.mkdir(parents=True)
+    binary = package / "probe.dll"
+    shutil.copy2(Path(os.environ["SystemRoot"]) / "System32/version.dll", binary)
+    (package / "__init__.py").write_text("VALUE = 'old'\n", encoding="utf-8")
+    files = {
+        "guard_probe/probe.dll": binary.read_bytes(),
+        "guard_probe/__init__.py": b"VALUE = 'new'\n",
+        "guard_probe-1.0.dist-info/METADATA": b"Metadata-Version: 2.1\nName: guard-probe\nVersion: 1.0\n",
+        "guard_probe-1.0.dist-info/WHEEL": b"Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
+    }
+    record = "guard_probe-1.0.dist-info/RECORD"
+    files[record] = ("\n".join(name + ",," for name in [*files, record]) + "\n").encode()
+    wheel = tmp_path / "guard_probe-1.0-py3-none-any.whl"
+    with zipfile.ZipFile(wheel, "w") as archive:
+        for name, data in files.items():
+            archive.writestr(name, data)
+    ok, detail = dg._run_pip(["install", "--no-deps", "--no-index", "--upgrade", "--target", str(root), str(wheel)], 30)
+    assert ok, detail
+    assert "'new'" in (package / "__init__.py").read_text()
+    assert binary.read_bytes() == files["guard_probe/probe.dll"]
+
+
+def test_native_block_between_offline_and_online_stops_fallback(tmp_path, monkeypatch):
+    monkeypatch.setattr(dg, "is_isolated_env", lambda: True)
+    monkeypatch.setattr(dg, "in_expected_venv", lambda: True)
+    monkeypatch.setattr(dg, "ensure_pip", lambda: (True, "present", False))
+    monkeypatch.setattr(dg, "verify_vendor", lambda _: (True, "verified"))
+    recorder = _PipRecorder([(False, dg._INSTALL_BLOCKED + "DLL loaded during install preparation")])
+    monkeypatch.setattr(dg, "_run_pip", recorder)
+    result = dg.repair(requirements=_requirements(tmp_path, "mcp>=1.29\n"))
+    assert not result["repaired"]
+    assert result["blocked_reason"] == "native_environment_in_use"
+    assert len(recorder.calls) == 1
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows 原生安装门禁")
+def test_failed_import_loading_native_package_prevents_forced_retry(tmp_path, monkeypatch):
+    import ctypes
+    import os
+    import shutil
+    from _ctypes import FreeLibrary
+
+    root = tmp_path / "site-packages"
+    root.mkdir()
+    binary = root / "probe.dll"
+    shutil.copy2(Path(os.environ["SystemRoot"]) / "System32/version.dll", binary)
+    libraries = []
+    def probe(_modules):
+        libraries.append(ctypes.WinDLL(str(binary)))
+        return False, "a later dependency is missing"
+    monkeypatch.setattr(dg, "is_isolated_env", lambda: True)
+    monkeypatch.setattr(dg, "in_expected_venv", lambda: True)
+    monkeypatch.setattr(dg, "ensure_pip", lambda: (True, "present", False))
+    monkeypatch.setattr(dg, "verify_vendor", lambda _: (True, "verified"))
+    monkeypatch.setattr(dg, "_activate_site_packages", lambda: None)
+    monkeypatch.setattr(dg, "probe_imports", probe)
+    recorder = _PipRecorder([(True, "ok")])
+    monkeypatch.setattr(dg, "_run_pip", recorder)
+    try:
+        result = dg.repair(requirements=_requirements(tmp_path, "mcp>=1.29\n"), verify_modules=("probe",))
+        assert not result["repaired"] and result["blocked_reason"] == "native_environment_in_use"
+        assert len(recorder.calls) == 1, "import 的部分成功不能触发占用中强制重装"
+    finally:
+        for library in libraries:
+            FreeLibrary(library._handle)
+
+
+@pytest.mark.parametrize("entry", ["auto", "explicit", "pip"])
+def test_unavailable_repair_lock_never_allows_install(entry, tmp_path, monkeypatch):
+    target = tmp_path / "directory-not-lock"
+    target.mkdir()
+    monkeypatch.setattr(dg, "lock_path", lambda: target)
+    monkeypatch.setattr(dg, "repair", lambda *a, **k: pytest.fail("must not repair without lock"))
+    monkeypatch.setattr(dg.subprocess, "Popen", lambda *a, **k: pytest.fail("must not start pip"))
+    monkeypatch.setattr(dg, "is_isolated_env", lambda: True)
+    monkeypatch.delenv(dg._ATTEMPT_ENV, raising=False)
+    monkeypatch.setattr(dg, "check_dependencies", lambda *a: {"status": "missing"})
+    if entry == "auto":
+        result = dg.ensure_dependencies(state_file=tmp_path / "state.json", lock_file=target)
+        assert not result["ok"] and "lock unavailable" in result["blocked_reason"]
+    elif entry == "explicit":
+        result = dg.locked_repair(lock_file=target)
+        assert not result["attempted"] and result["blocked_reason"] == "repair_lock_unavailable"
+    else:
+        assert dg._locked_pip(["install", "probe"]) == 75
+
+
 # --------------------------------------------------------------- requirements 解析
 
 
@@ -641,6 +872,8 @@ class TestEnsureDependencies:
         """健康路径不能起子进程、不能碰网络，否则每次启动都变慢。"""
         req = _requirements(tmp_path, "mcp>=1.29,<2\n")
         _fake_versions(monkeypatch, {"mcp": "1.29.0"})
+        monkeypatch.setattr(dg, "probe_imports", lambda _: (True, None))
+        monkeypatch.setattr(dg, "_NativeInstallGuard", lambda: pytest.fail("healthy startup must not scan native packages"))
         monkeypatch.setattr(dg, "repair", lambda *a, **k: pytest.fail("must not repair"))
 
         outcome = dg.ensure_dependencies(req, state_file=tmp_path / "state.json")
@@ -652,11 +885,13 @@ class TestEnsureDependencies:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """读不到 requirements 时不该乱装包。"""
+        monkeypatch.setattr(dg, "probe_imports", lambda _: (True, None))
         monkeypatch.setattr(dg, "repair", lambda *a, **k: pytest.fail("must not repair"))
         outcome = dg.ensure_dependencies(tmp_path / "nope.txt", state_file=tmp_path / "state.json")
         assert outcome["ok"] is True
 
     def test_repairs_then_rechecks(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(dg, "probe_imports", lambda _: (True, None))
         req = _requirements(tmp_path, "mcp>=1.29,<2\n")
         state = tmp_path / "state.json"
         installed: dict[str, str] = {}
@@ -929,6 +1164,7 @@ class TestDegradedServerProtocol:
     def test_repair_tool_bypasses_the_cooldown_and_reports_success(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        monkeypatch.setattr(dg, "probe_imports", lambda _: (True, None))
         monkeypatch.setattr(
             dg, "repair", lambda **kwargs: {"repaired": True, "method": "offline", "steps": []}
         )

@@ -286,6 +286,16 @@ def is_capability_enabled(config: MemoryConfig, capability: str) -> bool:
 ClientFactory = Callable[[CapabilityProfile], Any]
 
 
+def require_llm_client(result: tuple[Any, dict[str, Any] | None]) -> Any:
+    """Convert a legacy (client, error) result into the capability runner's contract."""
+    client, error = result
+    if client is None:
+        from .memory_llm import LLMConfigError
+
+        raise LLMConfigError((error or {}).get("message") or "LLM client unavailable")
+    return client
+
+
 def _default_client_factory(profile: CapabilityProfile) -> Any:
     """Build a real :class:`LLMClient` honouring the per-capability timeout.
 
@@ -628,6 +638,7 @@ __all__ = [
     "DEFAULT_CAPABILITY_PROFILES",
     "LLMRunResult",
     "is_capability_enabled",
+    "require_llm_client",
     "resolve_capability_profile",
     "run_llm_capability",
 ]

@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from .memory_time import utc_now_iso as _now_text
 from .memory_config import MemoryConfig
 from .memory_events import append_event, get_current_user
 from .memory_identity import canonical_identity
@@ -30,10 +31,6 @@ _TASK_MATCH_GOAL_THRESHOLD = 0.82
 _TASK_MATCH_GOAL_WITH_FILES_THRESHOLD = 0.65
 _RECOVERY_REBIND_THRESHOLD = 0.85
 _RECOVERY_CANDIDATE_THRESHOLD = 0.35
-
-
-def _now_text() -> str:
-    return datetime.now(timezone.utc).isoformat()
 
 
 def _store_path(config: MemoryConfig) -> Path:

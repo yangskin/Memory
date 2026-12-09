@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from .memory_config import DEFAULT_ALLOWED_TAGS, MemoryConfig
+from .memory_config import normalize_string_list as _normalize_string_list
 from .memory_events import append_event, get_current_user
 from .memory_identity import canonical_identity
 from .memory_frontmatter import (
@@ -321,12 +322,6 @@ def _tag_schema_error_details(
         "tag_schema_version": tag_schema_version,
         "hint": "Use allowed_tags for tags; put domain words in system_area, typed metadata fields, or the record body.",
     }
-
-
-def _normalize_string_list(value: list[str] | None) -> list[str]:
-    if not isinstance(value, list):
-        return []
-    return [str(item).strip() for item in value if str(item).strip()]
 
 
 def _uses_v2_schema(record_kind: str, scope: str, metadata: dict[str, Any]) -> bool:

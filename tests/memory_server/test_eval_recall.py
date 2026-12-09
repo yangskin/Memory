@@ -20,13 +20,7 @@ if str(REPO_ROOT) not in sys.path:
 from scripts import eval_recall  # noqa: E402
 from servers.memory_server.memory_config import load_config  # noqa: E402
 from servers.memory_server.memory_records import memory_write_record  # noqa: E402
-
-
-def _enable_embeddings(repo: Path) -> None:
-    config_path = repo / ".ai-memory/config.json"
-    payload = json.loads(config_path.read_text(encoding="utf-8"))
-    payload["embeddings"] = {"enabled": True, "provider": "deterministic-hash"}
-    config_path.write_text(json.dumps(payload), encoding="utf-8")
+from memory_test_fixtures import enable_embeddings as _enable_embeddings
 
 
 def _seed(config) -> dict[str, str]:

@@ -9,6 +9,7 @@ import pytest
 
 from servers.memory_server.memory_config import load_config
 from servers.memory_server.memory_writer import memory_write
+from memory_test_fixtures import write_utf8_text as _write
 
 
 @pytest.fixture()
@@ -41,11 +42,6 @@ def repo(tmp_path: Path) -> Path:
     }
     _write(tmp_path / ".ai-memory/config.json", json.dumps(config_data, ensure_ascii=False, indent=2))
     return tmp_path
-
-
-def _write(path: Path, content: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(content, encoding="utf-8")
 
 
 def _load(repo: Path):

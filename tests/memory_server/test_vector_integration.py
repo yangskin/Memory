@@ -29,22 +29,12 @@ from servers.memory_server.memory_retrieval import (
     memory_get_important_memories,
 )
 from servers.memory_server.memory_vector_search import build_vector_index
+from memory_test_fixtures import enable_embeddings as _enable_embeddings
 
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
-
-
-def _enable_embeddings(repo: Path) -> None:
-    """Flip on the embedding tier with the deterministic-hash provider."""
-    config_path = repo / ".ai-memory/config.json"
-    payload = json.loads(config_path.read_text(encoding="utf-8"))
-    payload["embeddings"] = {
-        "enabled": True,
-        "provider": "deterministic-hash",
-    }
-    config_path.write_text(json.dumps(payload), encoding="utf-8")
 
 
 def _seed_records(config) -> dict[str, str]:
@@ -167,7 +157,6 @@ def test_health_check_surfaces_vector_skip_count_24h(repo: Path, monkeypatch) ->
 
     health = memory_health_check(config)
     assert health.get("vector_skip_count_24h") == 3
-
 
 
 # ---------------------------------------------------------------------------

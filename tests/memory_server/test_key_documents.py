@@ -35,20 +35,7 @@ from servers.memory_server.memory_key_document_jobs import (
 from servers.memory_server.memory_record_index import memory_rebuild_index, memory_search_records
 from servers.memory_server.memory_records import memory_write_record
 from servers.memory_server.server import _dispatch_tool
-
-
-@pytest.fixture(autouse=True)
-def _disable_llm_by_default(monkeypatch):
-    """Make `auto` mode default to deterministic across this whole module
-    so we never accidentally call a real LLM provider during CI / local
-    runs that happen to have llm_config.local.json configured. Tests that
-    need the LLM tier re-monkeypatch ``_maybe_build_llm_client``."""
-    from servers.memory_server import memory_key_documents as mkd
-    monkeypatch.setattr(
-        mkd,
-        "_maybe_build_llm_client",
-        lambda: (None, {"ok": False, "error": "llm_unavailable", "message": "disabled in test"}),
-    )
+from memory_test_fixtures import disable_document_llm as _disable_llm_by_default
 
 
 # ── header utilities ──────────────────────────────────────────────────────
@@ -703,7 +690,6 @@ def test_rebuild_one_routes_through_dispatch_table(monkeypatch, populated_repo: 
     assert calls == ["progress"]
     written = (populated_repo / "memory-bank/progress.md").read_text(encoding="utf-8")
     assert "Faked" in written
-
 
 
 def test_rebuild_auto_uses_llm_when_client_available(monkeypatch, populated_repo: Path) -> None:

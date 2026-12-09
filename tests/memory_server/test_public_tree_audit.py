@@ -19,6 +19,7 @@ from pathlib import Path
 from types import ModuleType
 
 import pytest
+from memory_test_fixtures import write_utf8_text as _write
 
 MEMORY_ROOT = Path(__file__).resolve().parents[2]
 SCRIPT_PATH = MEMORY_ROOT / "scripts" / "check_public_tree.py"
@@ -52,11 +53,6 @@ def _git(root: Path, *args: str) -> None:
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
-
-
-def _write(path: Path, content: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(content, encoding="utf-8")
 
 
 def _write_valid_vendor(root: Path) -> None:
@@ -157,6 +153,12 @@ class TestForbiddenContent:
 
 
 class TestTrackedLocalAndRuntimePaths:
+    @pytest.mark.parametrize("name", ["memory-bank/shared/decision.md", ".ai-context/current-task.md"])
+    def test_project_journals_are_excluded_from_public_source(self, tree: Path, name: str) -> None:
+        _write(tree / name, "ordinary project text\n")
+        _git(tree, "add", "-f", name)
+        assert audit_script.audit(tree) == [f"tracked local/runtime path: {name}"]
+
     @pytest.mark.parametrize(
         "name",
         ["llm_config.local.json", "user_config.local.json", "shared_memory.local.json"],

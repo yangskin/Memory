@@ -72,7 +72,6 @@ Hub 是任务状态唯一的计算者。`POST /v1/projects/{project_id}/task-com
 稳定游标）、`/tasks/{task_id}`（详情，各类记录最近 50 条并标 `truncated`，响应 ≤1 MiB）与
 `/task-events`（Timeline，含 `task_seq`、`agent`）。`/task-graph` 返回 410；`/events/batch` 中的
 `task_sync` 事件逐条拒绝为 `task_sync_retired`。`/shared` 页面由任务详情在浏览器内组装关系图。
-行为规格见 `openspec/changes/rebuild-hub-task-authority/specs/hub-task-authority/spec.md`。
 普通 Memory 写入仍保持异步本地优先，不受此规则影响。
 
 ### 3.2 响应与 Token 预算

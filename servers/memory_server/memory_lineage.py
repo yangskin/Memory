@@ -1,10 +1,12 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from .memory_time import utc_now_iso as _now
+from .memory_frontmatter import first_heading as _first_heading
 from .memory_config import MemoryConfig
+from .memory_config import normalize_string_list as _normalize_string_list
 from .memory_events import append_event, get_current_user
 from .memory_paths import PathSecurityError
 from .memory_record_io import (
@@ -33,16 +35,6 @@ ARTIFACT_FIELDS = [
     "class_names",
     "blueprint_paths",
 ]
-
-
-def _now() -> str:
-    return datetime.now(timezone.utc).isoformat()
-
-
-def _normalize_string_list(value: list[str] | None) -> list[str]:
-    if not isinstance(value, list):
-        return []
-    return [str(item).strip() for item in value if str(item).strip()]
 
 
 def _merge_unique(existing: Any, additions: list[str]) -> list[str]:
@@ -185,14 +177,6 @@ def memory_link_artifact(
         if "git_sha" in event_payload:
             result["git_sha"] = event_payload["git_sha"]
     return result
-
-
-def _first_heading(body: str) -> str:
-    for line in body.splitlines():
-        stripped = line.strip()
-        if stripped.startswith("#"):
-            return stripped.lstrip("#").strip()
-    return "Untitled Record"
 
 
 def memory_trace_lineage(config: MemoryConfig, record_id: str, *, max_depth: int | None = None) -> dict[str, Any]:

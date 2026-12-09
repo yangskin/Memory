@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from .memory_time import utc_now_iso
 from .memory_backup import backup_files
 from .memory_config import MemoryConfig
 from .memory_events import append_event, get_current_user
@@ -139,7 +140,7 @@ def _maybe_auto_archive_active_context(
         f"# Archived activeContext for `{user}`\n\n"
         "<!-- archived-by: memory-mcp active-context auto-archive; "
         f"source={rel_path}; chars={after_chars}; tokens={after_tokens}; "
-        f"max_chars={max_chars}; max_tokens={max_tokens}; ts={datetime.now(timezone.utc).isoformat()} -->\n\n"
+        f"max_chars={max_chars}; max_tokens={max_tokens}; ts={utc_now_iso()} -->\n\n"
     )
     try:
         _atomic_write_text(archive_path, header + final_content, fsync_strict=fsync_strict)
@@ -446,7 +447,7 @@ def memory_write(
                     "before": {"chars": before_chars, "tokens_est": before_tokens},
                     "after": {"chars": after_chars, "tokens_est": after_tokens},
                     "batch_id": backup_result.get("batch_id") if backup_result else None,
-                    "written_at": datetime.now(timezone.utc).isoformat(),
+                    "written_at": utc_now_iso(),
                     "request_id": rid,
                     "new_sha": new_sha,
                     "if_match": if_match,

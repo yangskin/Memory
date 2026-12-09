@@ -1,5 +1,5 @@
 """Real HTTP/auth/SQL routes; SQLite type adapters are test-only."""
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 import hashlib
 import secrets
 from uuid import uuid4
@@ -16,7 +16,7 @@ from memory_hub.api import routes_board, routes_context, routes_enrollment, rout
 from memory_hub.auth.rate_limit import TokenRateLimiter
 from memory_hub.auth.tokens import create_token
 from memory_hub.config import load_settings
-from memory_hub.db.models import AccessToken, Base, BriefHead, BriefSnapshot
+from memory_hub.db.models import AccessToken, Base, BriefHead, BriefSnapshot, DeviceEnrollment
 
 
 @pytest.fixture
@@ -61,6 +61,39 @@ def _enroll(client, invite, device):
     payload, token = request_data(device)
     assert client.post("/v1/projects/project/device-enrollments/auto", json=payload, headers=invite).status_code == 200
     return token
+
+
+@pytest.mark.parametrize("mode", ["auto", "open"])
+def test_enrollment_quota_window_and_retry_priority(service, monkeypatch, mode):
+    from dataclasses import replace
+
+    client, app, seed = service
+    invite = seed()
+    app.state.settings = replace(app.state.settings, open_enrollment_projects=("project",))
+    now = datetime(2024, 2, 29, 12, 0, 0, tzinfo=UTC)
+    monkeypatch.setattr(routes_enrollment, "_now", lambda: now)
+    boundary = now - timedelta(hours=1)
+    with app.state.session_factory() as session:
+        rows = [("project", boundary + timedelta(microseconds=1))] * 49
+        rows.extend([("project", boundary), ("other", now)])
+        for index, (project, created) in enumerate(rows):
+            session.add(DeviceEnrollment(enrollment_id=f"{index:032x}", project_id=project,
+                                         device_name="TEST-PC", token_id=f"retained-{index}",
+                                         token_secret_hash="a" * 64, poll_secret_hash="b" * 64,
+                                         status="pending", created_at=created, expires_at=now))
+        session.commit()
+
+    url = f"/v1/projects/project/device-enrollments/{mode}"
+    headers = invite if mode == "auto" else {}
+    payload, _ = request_data()
+    created = client.post(url, json=payload, headers=headers)
+    assert created.status_code == 200
+    replay = client.post(url, json=payload, headers=headers)
+    assert replay.status_code == 200 and replay.json() == created.json()
+    conflict = client.post(url, json={**payload, "device_name": "OTHER"}, headers=headers)
+    assert (conflict.status_code, conflict.json()["detail"]) == (409, "enrollment conflict")
+    overflow = client.post(url, json=request_data()[0], headers=headers)
+    assert (overflow.status_code, overflow.json()["detail"]) == (429, "project enrollment quota exceeded")
 
 
 def test_open_enrollment_projects_are_explicitly_configured(monkeypatch):

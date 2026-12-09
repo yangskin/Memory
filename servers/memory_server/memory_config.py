@@ -396,6 +396,12 @@ class ReloadableMemoryConfig:
         }
 
 
+def normalize_string_list(value: object) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    return [str(item).strip() for item in value if str(item).strip()]
+
+
 def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
     merged: dict[str, Any] = dict(base)
     for key, value in override.items():
@@ -890,6 +896,16 @@ def _ensure_config_file(config_path: Path) -> None:
             pass
 
 
+def read_json_object(path: Path) -> dict[str, Any]:
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
 def load_config(repo_root: str | Path, config_path: str | Path | None = None, *, local_only: bool = False) -> MemoryConfig:
     root = Path(repo_root).resolve()
     _ensure_layout(root)
@@ -956,11 +972,6 @@ def load_config(repo_root: str | Path, config_path: str | Path | None = None, *,
     tag_schema_cfg = merged.get("tag_schema", {}) if isinstance(merged.get("tag_schema"), dict) else {}
     mcp_cfg = merged.get("mcp", {}) if isinstance(merged.get("mcp"), dict) else {}
 
-    def _string_list(value: Any) -> list[str]:
-        if not isinstance(value, list):
-            return []
-        return [str(item).strip() for item in value if str(item).strip()]
-
     return MemoryConfig(
         repo_root=root,
         config_path=resolved_config_path,
@@ -1003,10 +1014,10 @@ def load_config(repo_root: str | Path, config_path: str | Path | None = None, *,
             if isinstance(governance_cfg.get("min_confidence"), (int, float))
             else 0.0
         ),
-        governance_require_source_refs_for=_string_list(governance_cfg.get("require_source_refs_for")),
-        governance_publish_owners=_string_list(governance_cfg.get("publish_owners")),
-        governance_reviewers=_string_list(governance_cfg.get("reviewers")),
-        tag_allowed_tags=_string_list(tag_schema_cfg.get("allowed_tags")),
+        governance_require_source_refs_for=normalize_string_list(governance_cfg.get("require_source_refs_for")),
+        governance_publish_owners=normalize_string_list(governance_cfg.get("publish_owners")),
+        governance_reviewers=normalize_string_list(governance_cfg.get("reviewers")),
+        tag_allowed_tags=normalize_string_list(tag_schema_cfg.get("allowed_tags")),
         tag_schema_version=str(tag_schema_cfg.get("version", "v1")),
         mcp_fsync_strict=bool(mcp_cfg.get("fsync_strict", False)),
         mcp_allow_unknown_user=bool(mcp_cfg.get("allow_unknown_user", False)),

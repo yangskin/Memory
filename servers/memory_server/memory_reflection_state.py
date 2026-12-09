@@ -2,10 +2,10 @@ from __future__ import annotations
 
 import json
 import os
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from .memory_time import utc_now_iso
 from .memory_config import MemoryConfig
 from .memory_llm import LOCAL_CONFIG_FILENAME, PLUGIN_ROOT
 from .memory_locks import file_lock
@@ -88,6 +88,6 @@ def reflection_config_revision(config: MemoryConfig) -> str:
 
 def save_reflection_state(config: MemoryConfig, path: Path, state: dict[str, Any]) -> None:
     state["version"] = 1
-    state["updated_at"] = datetime.now(timezone.utc).isoformat()
+    state["updated_at"] = utc_now_iso()
     _atomic_write_text(path, json.dumps(state, ensure_ascii=False, sort_keys=True, indent=2),
                        fsync_strict=config.mcp_fsync_strict)

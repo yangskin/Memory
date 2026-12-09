@@ -1,7 +1,6 @@
 """本机设备名：一台设备一个身份，统一取 Windows 计算机名。
 
-Hub 设备绑定、任务执行者、注册申报与记忆来源节点名都用它，与 HubTaskRunner
-`windows_readonly.computer_name()` 使用同一个 API（GetComputerNameW），保证两边一致。
+Hub 设备绑定、任务执行者、注册申报与记忆来源节点名都用它，通过 GetComputerNameW 保持一致。
 本机文件锁与后台作业的持有者标识不是设备身份，继续使用 socket.gethostname()。
 """
 

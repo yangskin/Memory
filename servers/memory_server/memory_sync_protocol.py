@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import hashlib
 import uuid
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from .memory_time import utc_now_iso
 from .memory_identity import load_runtime_identity
 
 
@@ -55,5 +55,5 @@ def build_memory_event(
         "operation": str(args.get("operation") or "record"), "record_kind": canonical.get("record_kind") or result.get("record_kind") or args.get("record_kind"),
         "scope": canonical.get("scope") or result.get("scope") or args.get("scope") or "personal", "task_phase": canonical.get("task_phase") or args.get("task_phase"),
         "content_markdown": content, "metadata": metadata, "source_record_id": result.get("id"),
-        "occurred_at": canonical.get("occurred_at") or args.get("occurred_at") or datetime.now(UTC).isoformat(), "content_hash": content_hash,
+        "occurred_at": canonical.get("occurred_at") or args.get("occurred_at") or utc_now_iso(), "content_hash": content_hash,
     }

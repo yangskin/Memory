@@ -72,6 +72,15 @@ def test_repeated_publication_overwrites_one_row_per_device_and_channel(service)
     assert datetime.fromisoformat(items[0]["expires_at"]) > datetime.fromisoformat(items[0]["updated_at"])
 
 
+def test_additional_status_channels_are_not_enabled(service):
+    client, factory, seed = service
+    headers = seed()
+    for channel in ("test-capabilities", "anything"):
+        assert put(client, headers, channel=channel).status_code == 404
+        assert client.get(URL, headers=headers, params={"channel": channel}).status_code == 404
+    assert rows(factory) == 0
+
+
 def test_same_device_name_from_two_credentials_is_visible_as_conflict(service):
     client, factory, seed = service
     put(client, seed(user="alice"))

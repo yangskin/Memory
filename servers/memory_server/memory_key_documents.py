@@ -817,21 +817,11 @@ def _invoke_llm_tier(
         STATUS_FAILED,
         STATUS_TIMEOUT,
         STATUS_UNAVAILABLE,
+        require_llm_client,
         run_llm_capability,
     )
 
     captured: dict[str, Any] = {}
-
-    def _client_factory(_profile):
-        # Honour ``_maybe_build_llm_client`` so monkey-patching tests keep working.
-        client, err = _maybe_build_llm_client()
-        if client is None:
-            from .memory_llm import LLMConfigError
-
-            raise LLMConfigError(
-                (err or {}).get("message") or "LLM client unavailable"
-            )
-        return client
 
     existing_document: str | None = None
     target = (config.repo_root / rel_path).resolve()
@@ -856,7 +846,7 @@ def _invoke_llm_tier(
         config,
         "rebuild_key_document",
         _invoke,
-        client_factory=_client_factory,
+        client_factory=lambda _profile: require_llm_client(_maybe_build_llm_client()),
         force_enabled=True,
     )
     if not envelope.ok:

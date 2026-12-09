@@ -158,3 +158,24 @@ def test_diagnose_llm_capabilities_file_overrides(tmp_path: Path) -> None:
     # operators where the value came from.
     summarize = caps["summarize_recall"]
     assert summarize["timeout_ms"]["source"] == "file"
+
+
+def test_config_readers_share_object_and_decode_boundaries(tmp_path):
+    import pytest
+    from servers.memory_server import memory_bootstrap, memory_diagnose, memory_key_documents_autorun
+
+    file = tmp_path / ".ai-memory" / "config.json"
+    file.parent.mkdir()
+    readers = (
+        lambda: memory_bootstrap._read_json(file),
+        lambda: memory_key_documents_autorun._read_state(file),
+        lambda: memory_diagnose._read_raw_config(tmp_path),
+    )
+    assert [read() for read in readers] == [{}, {}, {}]
+    for raw, expected in ((b'{"old": [1, null]}', {"old": [1, None]}), (b'[1]', {}), (b'null', {}), (b'bad', {})):
+        file.write_bytes(raw)
+        assert [read() for read in readers] == [expected] * len(readers)
+    file.write_bytes(b'\xff')
+    for read in readers:
+        with pytest.raises(UnicodeDecodeError):
+            read()

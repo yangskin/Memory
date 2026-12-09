@@ -214,3 +214,22 @@ def test_validate_candidate_does_not_leave_two_copies(repo: Path) -> None:
     # No leftover staging files in the target directory.
     siblings = [p.name for p in new_path.parent.iterdir()]
     assert all(not name.startswith(".") for name in siblings), siblings
+
+
+def test_record_heading_contracts() -> None:
+    from servers.memory_server import (
+        memory_corpus, memory_governance, memory_lineage, memory_record_index, memory_team_settlement,
+    )
+
+    long_title = "Ab" * 70
+    for body, titled, optional in [
+        ("plain text", "Untitled Record", ""),
+        ("###  \n# ignored", "", ""),
+        ("intro\n  ## " + long_title + "  \n# ignored", long_title, long_title),
+    ]:
+        assert memory_corpus.first_heading(body) == titled
+        assert memory_lineage._first_heading(body) == titled
+        assert memory_record_index._first_heading(body) == optional
+        assert memory_governance._display_heading(body) == optional
+        assert memory_governance._first_heading(body) == optional.lower()
+        assert memory_team_settlement._first_heading(body) == optional[:120]

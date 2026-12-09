@@ -22,9 +22,10 @@ MUST be rejected and redirected to the raw + distilled path.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
 from typing import Any
 
+from .memory_time import utc_now_iso as _now
+from .memory_frontmatter import first_heading
 from .memory_config import MemoryConfig
 from .memory_events import append_event, get_current_user
 from .memory_paths import PathSecurityError
@@ -37,24 +38,12 @@ from .memory_record_io import (
 from .memory_result import error_result, ok_result
 
 
-def _now() -> str:
-    return datetime.now(timezone.utc).isoformat()
-
-
 def _first_heading(body: str) -> str:
-    for line in body.splitlines():
-        stripped = line.strip()
-        if stripped.startswith("#"):
-            return stripped.lstrip("#").strip().lower()
-    return ""
+    return _display_heading(body).lower()
 
 
 def _display_heading(body: str) -> str:
-    for line in body.splitlines():
-        stripped = line.strip()
-        if stripped.startswith("#"):
-            return stripped.lstrip("#").strip()
-    return ""
+    return first_heading(body, default="")
 
 
 def _body_fingerprint(body: str) -> str:

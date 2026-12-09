@@ -16,24 +16,16 @@ Pure read-only function; never raises.
 
 from __future__ import annotations
 
-import json
 import os
 from pathlib import Path
 from typing import Any
 
-from .memory_config import MemoryConfig
+from .memory_config import MemoryConfig, read_json_object
 from .memory_events import get_current_user_source
 
 
 def _read_raw_config(repo_root: Path) -> dict[str, Any]:
-    cfg_path = repo_root / ".ai-memory" / "config.json"
-    if not cfg_path.is_file():
-        return {}
-    try:
-        data = json.loads(cfg_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return {}
-    return data if isinstance(data, dict) else {}
+    return read_json_object(repo_root / ".ai-memory" / "config.json")
 
 
 def config_diagnose(config: MemoryConfig) -> dict[str, Any]:
