@@ -42,7 +42,7 @@ def _audit_comments(gap: str) -> list[str]:
     return comments
 
 
-def read_pack(text: str, *, allow_empty=False) -> dict[str, MergeRecord]:
+def read_pack(text: str, *, allow_empty=False, unique_id: str | None = None) -> dict[str, MergeRecord]:
     text = text.replace('\r\n', '\n')
     if not text.strip() and allow_empty:
         return {}
@@ -55,6 +55,8 @@ def read_pack(text: str, *, allow_empty=False) -> dict[str, MergeRecord]:
     for match in _ENTRY.finditer(remainder):
         audits.extend(_audit_comments(remainder[cursor:match.start()]))
         record_id, payload = match.groups()
+        if record_id == unique_id and record_id in records:
+            raise ValueError("requested record ID appears more than once")
         metadata, body = parse_record_markdown(payload)
         if metadata.get('id') != record_id or not metadata.get('record_kind'):
             raise ValueError('record boundary ID does not match metadata')

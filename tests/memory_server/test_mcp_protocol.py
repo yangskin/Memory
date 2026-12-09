@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
@@ -83,6 +84,57 @@ def test_mcp_call_memory_read_get(repo: Path) -> None:
     }))
     assert result["ok"] is True, result
     assert "Boss Notes" in result["content"]
+
+
+def test_weekly_journal_record_pages_and_setup_neighbor(repo: Path) -> None:
+    """Exercise a real write, transport budgeting and a fresh server for recall."""
+    writer = create_server(load_config(repo))
+
+    def record(body):
+        receipt = _run(_call_tool(writer, "memory_write", {
+            "operation": "record", "scope": "project_shared", "record_kind": "decision",
+            "author": "journal-test", "content_markdown": body, "distill": False,
+        }))
+        assert receipt["ok"], receipt
+        return receipt
+
+    setup_body = "PlayableRelayTaskMemoryReadinessV2\n\nTask-scoped memory is available. Read the current project rules before continuing development."
+    setup = record(setup_body)
+    for i in range(12):
+        padding = record(f"Decision {i}\n\n" + ("Weekly journal evidence. " * 48))
+        assert padding["path"] == setup["path"]
+    body = "Decision referring to PlayableRelayTaskMemoryReadinessV2\n\n" + "验证证据🎮" * 850 + "\n\nremaining: none"
+    target = record(body)
+    assert target["path"] == setup["path"]
+    reader = create_server(load_config(repo))
+    args = {"operation": "get", "path": target["path"]}
+    whole = _run(_call_tool(reader, "memory_read", args))
+    assert whole["response_truncated"] and target["id"] not in whole["content"]
+    def read(**params):
+        return _run(_call_tool(reader, "memory_read", {**args, **params}))
+
+    only_setup = read(record_id=setup["id"])
+    assert only_setup["content"] == setup_body and only_setup["next_line"] is None
+    cursor = (1, 0)
+    chunks = []
+    offsets = []
+    while True:
+        page = read(record_id=target["id"], start_line=cursor[0], start_column=cursor[1])
+        assert page["ok"] and not page["truncated"] and not page.get("response_truncated"), page
+        assert (page["start_line"], page["start_column"]) == cursor
+        assert page["record_id"] == target["id"] and page["body_sha256"] == sha256(body.encode()).hexdigest()
+        chunks.append(page["content"])
+        if page["next_line"] is None:
+            break
+        following = page["next_line"], page["next_column"]
+        assert cursor < following
+        offsets.append(following[1])
+        cursor = following
+    assert any(offsets) and "".join(chunks) == body
+    assert read(record_id=target["id"], start_line=1, end_line=1)["content"] == body.splitlines(True)[0]
+    assert read(record_id="missing")["error"] == "record_not_found"
+    assert read(record_id=target["id"], start_line=10000)["error"] == "invalid_input"
+    assert read(record_id=target["id"], start_column=10000)["error"] == "invalid_input"
 
 
 def test_mcp_call_memory_write_record(repo: Path) -> None:

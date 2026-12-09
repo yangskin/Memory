@@ -4,6 +4,10 @@
 
 高级维护能力走 CLI：重建、诊断、备份、压缩、快照、谱系、治理、LLM enhance。
 
+**按 ID 读回项目决定**　写入后保留回执中的 `path` 和 `id`。在独立连接调用 `memory_read`，参数为 `{"operation":"get","path":"<path>","record_id":"<id>","start_line":1}`。同一份周记可包含多条决定和初始化自检，每次请求只返回目标记录正文。新会话也可以从 `latest_memories` 或 `search_records` 取得路径和 ID，用同一方式恢复决定。
+
+按返回顺序拼接 `content`。只要 `next_line` 有值，就把它和 `next_column` 作为下一次请求的 `start_line` 和 `start_column`。行号从 1 开始，列从 0 开始按 Unicode 字符计数，超长单行也可以续读。每页核对 `record_id` 和 `body_sha256`，如遇 `truncated`、`response_truncated` 或摘要改变，重新读取。最后一页的 `next_line` 为 null。对拼接正文的 UTF-8 字节计算 SHA-256，与回执摘要一致后再使用。识别自检时，只比较当前已校验记录的完整正文。
+
 新电脑可信自动接入、客户端共用凭据及接入验证见 [Hub 自动接入说明](docs/hub-auto-enrollment.md)。
 
 ---

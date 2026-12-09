@@ -1283,6 +1283,8 @@ def _dispatch_memory_read(config: MemoryConfig, args: dict[str, Any]) -> dict[st
         return memory_get(
             config,
             path=str(args.get("path", "")),
+            record_id=args.get("record_id"),
+            start_column=args.get("start_column", 0),
             start_line=args.get("start_line"),
             end_line=args.get("end_line"),
             max_chars=args.get("max_chars"),

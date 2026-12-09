@@ -171,6 +171,8 @@ def _build_facade_tools(
                         "description": "operation=board filter by post type.",
                     },
                     "thread_id": {"type": "string", "description": "operation=board filter by thread id."},
+                    "record_id": {"type": "string", "minLength": 1, "description": "For get, return only this record's body. Follow next_line and next_column until next_line is null. Check record_id and body_sha256 on every page."},
+                    "start_column": {"type": "integer", "minimum": 0, "description": "Zero-based Unicode character offset within start_line for record_id pagination."},
                     "start_line": {"type": "integer", "minimum": 1},
                     "end_line": {"type": "integer", "minimum": 1},
                     "max_chars": {"type": "integer", "minimum": 0, "maximum": 32000},
