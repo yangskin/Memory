@@ -45,6 +45,10 @@ def test_coalesce_preserves_records_aliases_database_rebuild_and_exact_rollback(
         alias = memory_get(config, path.relative_to(repo).as_posix())
         assert alias['ok'] and alias['migrated'], alias
         original, restored = read_pack(raw.decode('utf-8')), read_pack(alias['content'])
+        rid = next(iter(original))
+        page = memory_get(config, path.relative_to(repo).as_posix(), record_id=rid)
+        assert page['record_id'] == rid and page['content'] == original[rid].body.strip()
+        assert memory_get(config, path.relative_to(repo).as_posix(), record_id='absent')['error'] == 'record_not_found'
         assert original.keys() == restored.keys()
         for key in original:
             assert canonical_record(original[key].metadata, original[key].body) == canonical_record(restored[key].metadata, restored[key].body)

@@ -228,7 +228,7 @@ def apply_coalescence(config: MemoryConfig, plan_id: str, *, rollback=False, ret
         return error_result('migration_failed', str(exc), plan_id=plan_id)
 
 
-def read_migrated_path(config: MemoryConfig, relative: str) -> tuple[str, list[str]] | None:
+def read_migrated_path(config: MemoryConfig, relative: str, *, unique_id: str | None = None) -> tuple[str, list[str]] | None:
     """旧文件引用按 ID 解析到新包；数据库删除或新 clone 后也可重建。"""
     if not relative.startswith('memory-bank/archive/record-packs/'):
         return None
@@ -250,7 +250,9 @@ def read_migrated_path(config: MemoryConfig, relative: str) -> tuple[str, list[s
             if not wanted.intersection(item['ids']):
                 continue
             absolute = manager.resolve(target, must_exist=True, must_be_file=True)
-            parsed = read_pack(absolute.read_text(encoding='utf-8'))
+            parsed = read_pack(absolute.read_text(encoding='utf-8'), unique_id=unique_id)
+            if unique_id in wanted and unique_id in found and unique_id in parsed:
+                raise ValueError('requested record ID occurs in multiple migration targets')
             found.update({key: record for key, record in parsed.items() if key in wanted})
             targets.append(target)
         if set(found) != wanted:
