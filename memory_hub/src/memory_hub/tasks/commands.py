@@ -258,13 +258,18 @@ def _replay(session: Session, project_id: str, command: TaskCommand, actor: str,
     if stored.request_hash != digest or stored.actor != actor:
         raise TaskCommandError(409, "command_id_conflict", "command_id was already accepted with different content", field="command_id")
     result = dict(stored.result_json or {})
+    result.pop("_auth", None)
     result["idempotent"] = True
     result["task"] = task_detail(session, project_id, stored.task_id)
     return result
 
 
-def execute_command(session: Session, project_id: str, device_name: str, command: TaskCommand) -> dict[str, Any]:
+def execute_command(session: Session, project_id: str, device_name: str, command: TaskCommand,
+                    *, auth_id: str | None = None) -> dict[str, Any]:
     """执行一条命令并提交事务；失败时回滚且不占用 command_id。"""
+    from memory_hub.tasks.recovery import authorize_command, RESERVED
+    if command.command_id.startswith(RESERVED):
+        raise TaskCommandError(422, "invalid_input", "reserved command id")
     actor = actor_identity(device_name, command.channel)
     digest = request_hash(command, actor)
     try:
@@ -278,6 +283,8 @@ def execute_command(session: Session, project_id: str, device_name: str, command
             task = session.scalar(select(Task).where(Task.project_id == project_id, Task.task_id == command.task_id).with_for_update())
             if task is None:
                 raise TaskCommandError(404, "task_not_found", "task_id does not exist", field="task_id")
+            if auth_id:
+                authorize_command(session, task, command, device_name, auth_id, now)
             payload = _apply(session, task, command, actor, now)
         task.last_task_seq += 1
         task.last_activity_at = now
@@ -289,7 +296,7 @@ def execute_command(session: Session, project_id: str, device_name: str, command
         session.flush()
         result = _result(command, task, event, payload)
         session.add(TaskCommandRow(project_id=project_id, command_id=command.command_id, request_hash=digest, actor=actor,
-                                   task_id=task.task_id, result_json=result, created_at=now))
+                                   task_id=task.task_id, result_json={**result, "_auth": auth_id}, created_at=now))
         session.commit()
     except TaskCommandError:
         session.rollback()

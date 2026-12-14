@@ -199,7 +199,8 @@ test('unknown versions, types, and malformed namespaces remain ordinary escaped 
   }
 });
 
-function bootDashboard({ token = 'test-token', failFirstFeed = false, deviceStatus = 200, freshness = {} } = {}) {
+function bootDashboard({ token = 'test-token', failFirstFeed = false, deviceStatus = 200, freshness = {},
+                         monitor, task = {}, detail = {} } = {}) {
   const elements = {};
   for (const match of page.matchAll(/id="([^"]+)"/g)) {
     elements[match[1]] = {
@@ -212,12 +213,17 @@ function bootDashboard({ token = 'test-token', failFirstFeed = false, deviceStat
     };
   }
   elements.boardFilter.value = 'all';
+  const tabs = [...page.matchAll(/data-tab="([^"]+)"/g)].map(([,tab]) => ({
+    dataset: {tab}, classList: { add() {}, remove() {} },
+    addEventListener(name, listener) { this[name] = listener; }
+  }));
   elements.taskStateFilter.value = 'working';
   const requests = [], intervals = [], graphs = [];
   let feedCalls = 0;
   const sandbox = vm.createContext({
     window: { location: { hash: token ? '#token=' + token : '', pathname: '/shared', search: '' } },
-    document: { getElementById: id => elements[id] || null, querySelectorAll: () => [], documentElement: {} },
+    document: { getElementById: id => elements[id] || null,
+      querySelectorAll: selector => selector === '.tab' ? tabs : [], documentElement: {} },
     history: { replaceState() { sandbox.window.location.hash = ''; } },
     URLSearchParams,
     setInterval(callback, delay) { intervals.push({ callback, delay }); return intervals.length; },
@@ -235,10 +241,12 @@ function bootDashboard({ token = 'test-token', failFirstFeed = false, deviceStat
         if (deviceStatus !== 200) return Promise.resolve({ status: deviceStatus, json: () => Promise.resolve({}) });
         payload = { items: [{ channel: 'hub-health', device_name: '测试设备', updated_at: new Date().toISOString(),
           expires_at: new Date(Date.now() + 300000).toISOString(), content: JSON.stringify(health()) }] };
+      } else if (url.startsWith('/v1/shared-device-status?view=monitor')) {
+        return Promise.resolve(monitor(url));
       } else if (url.includes('/tasks?')) {
-        payload = { items: [{ task_id: 'task-1', title: 'Example task', state: 'active' }], total: 1 };
+        payload = { items: [{ task_id: 'task-1', title: 'Example task', state: 'active', ...task }], total: 1 };
       } else if (url.includes('/tasks/task-1')) {
-        payload = { ok: true, task: { task_id: 'task-1', title: 'Example task', links: {}, attempts: [], submissions: [], reviews: [] } };
+        payload = { ok: true, task: { task_id: 'task-1', title: 'Example task', links: {}, attempts: [], submissions: [], reviews: [], ...detail } };
       } else if (url.includes('/task-events?')) {
         payload = { events: [{ task_id: 'task-1', event_type: 'created', seq: 1 }] };
       } else {
@@ -250,6 +258,7 @@ function bootDashboard({ token = 'test-token', failFirstFeed = false, deviceStat
   vm.runInContext(page.match(/<script>([\s\S]*?)<\/script>/)[1], sandbox);
   return {
     sandbox, elements, requests, intervals, graphs,
+    openTab(id) { tabs.find(tab => tab.dataset.tab === id).click(); },
     loadRenderer() {
       sandbox.cytoscape = options => {
         graphs.push(options);
@@ -260,6 +269,101 @@ function bootDashboard({ token = 'test-token', failFirstFeed = false, deviceStat
   };
 }
 const settleDashboard = () => new Promise(resolve => setImmediate(resolve));
+
+test('monitor loads one read-only page on demand and refreshes that same page', async () => {
+  const stamp = new Date().toISOString();
+  const monitor = url => {
+    const second = url.includes('cursor=PC-A');
+    return {status: 200, json: () => ({
+      view: 'monitor', generated_at: stamp, next_cursor: second ? null : 'PC-A',
+      items: [{ device_name: second ? 'PC-B' : 'PC-A', updated_at: stamp, freshness: 'fresh',
+        services: {receiver: 'running', replies: 'running'}, last_poll_at: stamp,
+        capacity: {state:'busy', blocked_count:3, checked_at:stamp},
+        platforms: {harness: {state:'waiting', reason:'harness_model_rate_limited', queued:2, failures:1,
+          task_id:'demo-task', checked_at: stamp, retry_at: stamp}, codex:{state:'executing'},
+          codebuddy:{state:'approval'}, workbuddy:{state:'idle'}},
+        deliveries: {pending:1, waiting:2, attention:3, delivered:4} }]
+    })};
+  };
+  const app = bootDashboard({monitor});
+  const requests = () => app.requests.filter(r => r.url.includes('view=monitor'));
+  await settleDashboard();
+  assert.equal(requests().length, 0);
+  app.openTab('monitorPanel');
+  await settleDashboard();
+  const first = app.elements.monitorDevices.innerHTML;
+  for (const text of ['PC-A', '执行容量 占用中', '阻塞单 3', 'Harness · 等待中', '模型限流', '排队 2', '连续失败 1', '计划重试', '上次轮询',
+    'Codex · 执行中', 'CodeBuddy · 待确认', 'WorkBuddy · 空闲', '需核对 3', '已送达 4', '查找任务 demo-task'])
+    assert.ok(first.includes(text), text);
+  assert.equal(app.elements.monitorNext.disabled, false);
+  app.elements.monitorNext.listeners.click();
+  await settleDashboard();
+  app.intervals[0].callback();
+  await settleDashboard();
+  assert.match(app.elements.monitorDevices.innerHTML, /PC-B/);
+  assert.equal(app.elements.monitorNext.disabled, true);
+  assert.deepEqual(requests().map(r => r.url.split('monitor')[1]), ['', '&cursor=PC-A', '&cursor=PC-A']);
+  app.elements.monitorBack.listeners.click();
+  await settleDashboard();
+  assert.match(app.elements.monitorDevices.innerHTML, /PC-A/);
+  app.openTab('taskPanel');
+  app.intervals[0].callback();
+  await settleDashboard();
+  assert.equal(requests().length, 4);
+  assert.ok(requests().every(r => r.options.headers.Authorization === 'Bearer test-token' &&
+    !r.options.body && !r.options.method && !r.url.includes('test-token')));
+});
+
+test('expired, conflicting or stopped snapshots never imply current execution or expose raw content', async () => {
+  const now = new Date().toISOString();
+  const row = {device_name:'PC', updated_at: now, freshness:'fresh',
+    services:{receiver:'running', replies:'running'}, deliveries:{delivered:500},
+    capacity:{state:'free',blocked_count:1,checked_at:'2000-01-01T00:00:00Z'},
+    platforms:{codex:{state:'executing', reason:'private', task_id:'private'}}, content:'private'};
+  let payload = {view:'monitor', generated_at:now, items:[
+    {...row, freshness:'conflict'}, {...row, freshness:'stale'}, {...row, updated_at:'2000-01-01T00:00:00Z'},
+    {...row, services:{receiver:'stopped', replies:'stopped'}},
+    {...row, device_name:'<img>', platforms:{codex:{state:'private', reason:'private'}}, deliveries:null}
+  ]};
+  const app = bootDashboard({monitor: () => ({status:200, json: () => payload})});
+  app.openTab('monitorPanel');
+  await settleDashboard();
+  const html = app.elements.monitorDevices.innerHTML;
+  assert.match(html, /同名设备记录冲突/);
+  assert.match(html, /快照已过期/);
+  assert.match(html, /原因未知/);
+  assert.match(html, /&lt;img&gt;/);
+  assert.match(html, /执行容量 待核实/);
+  assert.doesNotMatch(html, /执行容量 空闲|阻塞单 1|执行中|已送达|private|<img>/);
+  payload = {items:[row]}; // 旧版 API 忽略 view 参数，不能把原始行当作监控摘要。
+  app.intervals[0].callback();
+  await settleDashboard();
+  assert.match(app.elements.monitorDevices.innerHTML, /无法读取运行快照/);
+  assert.equal(app.elements.accessNotice.textContent, '共享链接验证通过');
+});
+
+test('selected task refreshes when the version or latest activity changes, even beyond 200 events', async () => {
+  const task = {version:1, last_activity_at:'first'};
+  const detail = {};
+  const app = bootDashboard({task, detail});
+  const calls = () => app.requests.filter(r => r.url.includes('/tasks/task-1')).length;
+  await settleDashboard();
+  app.intervals[0].callback();
+  await settleDashboard();
+  assert.equal(calls(), 1);
+  task.version++;
+  app.intervals[0].callback();
+  await settleDashboard();
+  assert.equal(calls(), 2);
+  task.last_activity_at = 'newer';
+  detail.events_total = 231;
+  detail.recent_events = [{task_id:'task-1', seq:231, event_type:'latest'}];
+  app.intervals[0].callback();
+  await settleDashboard();
+  assert.equal(calls(), 3);
+  assert.match(app.elements.taskEvents.innerHTML, /显示最近 1 条，共 231 条事件/);
+  assert.match(app.elements.taskEvents.innerHTML, /latest/);
+});
 
 test('dashboard shows actual brief job state after refresh instead of treating all lag as running', async () => {
   for (const [state, label] of Object.entries({

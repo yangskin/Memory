@@ -65,7 +65,7 @@
   main { max-width: 1200px; margin: 0 auto; padding: 22px; display: grid; grid-template-columns: 1.25fr 1fr; gap: 18px; }
   @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
   .card { min-width: 0; background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 18px 20px; }
-  .tabs { max-width: 1200px; margin: 18px auto 0; padding: 0 22px; display: flex; gap: 6px; align-items: center; }
+  .tabs { max-width: 1200px; margin: 18px auto 0; padding: 0 22px; display: flex; gap: 6px; align-items: center; overflow-x: auto; white-space: nowrap; }
   .tab { color: var(--muted); background: transparent; border: 1px solid transparent; border-radius: 9px 9px 0 0; padding: 10px 16px; }
   .tab.active { color: var(--brand); background: var(--card); border-color: var(--line); border-bottom-color: var(--card); }
   .tab-panel { display: none; }
@@ -270,6 +270,20 @@
   .task-workspace-grid { margin-top: 18px; }
   .task-lineage-canvas { background-color: #101719; }
   .task-events { max-height: 350px; }
+  .monitor-info { color: var(--muted); font-size: 13px; line-height: 1.6; margin-bottom: 14px; }
+  .monitor-device { margin: 12px 0; padding: 14px; border: 1px solid var(--line); border-radius: 8px; background: #101719; }
+  .monitor-device h3 { font-size: 15px; overflow-wrap: anywhere; margin: 0; }
+  .monitor-device header, .monitor-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 18px; }
+  .monitor-device header { justify-content: space-between; }
+  .monitor-meta { margin-top: 10px; }
+  .monitor-device small, .monitor-meta { font-size: 12px; color: var(--muted); }
+  .monitor-device .warn { color: var(--warn); }
+  .monitor-platforms { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 225px), 1fr)); gap: 9px; margin-top: 14px; }
+  .monitor-platforms article { border-left: 3px solid var(--line); padding: 10px 12px; border-radius: 4px; font-size: 13px; line-height: 1.6; background: var(--card-raised); overflow-wrap: anywhere; }
+  .monitor-platforms article.needs-check { border-color: var(--warn); }
+  .monitor-platforms article.working { border-color: var(--brand); }
+  .monitor-platforms small { display: block; }
+  .monitor-task { margin-top: 5px; border: none; padding: 0; color: var(--shared); background: transparent; font-size: 12px; text-align: left; overflow-wrap: anywhere; }
   @media (max-width: 980px) {
     .task-toolbar { grid-template-columns: minmax(0, 1fr) minmax(145px, .62fr); }
     .task-toolbar #taskAgentFilter { grid-column: 1 / 2; }
@@ -301,6 +315,7 @@
 <nav class="tabs" aria-label="主导航">
   <button class="tab active" data-tab="boardPanel">留言板</button>
   <button class="tab" data-tab="taskPanel">任务工作区</button>
+  <button class="tab" data-tab="monitorPanel">运行监控</button>
   <button class="tab" data-tab="sharedPanel">共享记忆</button>
 </nav>
 
@@ -328,6 +343,21 @@
       <div id="statusBody"></div>
     </details>
   </section>
+  </div>
+
+  <div class="tab-panel" id="monitorPanel">
+    <section class="card" style="grid-column:1 / -1">
+      <h2>设备与接单 <span class="source-badge" id="monitorFreshness">未连接</span></h2>
+      <div class="monitor-info">每 30 秒刷新当前页。设备快照仅供排查，无法证明设备在线。领取、结果和审核以任务工作区为准。</div>
+      <div id="monitorDevices"></div>
+      <div class="task-list-footer">
+        <span id="monitorStats" role="status"></span>
+        <div>
+          <button id="monitorBack" class="ghost" disabled>上一页</button>
+          <button id="monitorNext" class="ghost" disabled>下一页</button>
+        </div>
+      </div>
+    </section>
   </div>
 
   <div class="tab-panel" id="taskPanel">
@@ -636,7 +666,7 @@
       starting: "启动中", reconnecting: "重连中", waiting_update: "等待更新",
       waiting_execution_gate: "等待执行条件", stopped: "已停止", backoff: "异常退出，等待重试",
       needs_attention: "需要处理", attention: "需要处理", error: "异常",
-      waiting_for_approval: "等待批准", waiting_for_user: "等待用户", unknown: "状态未知" })[state] || "状态未知";
+      waiting_for_approval: "等待批准", waiting_for_user: "等待用户", stale: "状态过期", unknown: "状态未知" })[state] || "状态未知";
   }
   // 新鲜度口径须与状态生产方读取端一致；页面内只在这里定义一次。
   var STATUS_FRESH_SECONDS = 180;
@@ -739,6 +769,126 @@
   }
   function renderDeviceStatus(data) {
     renderStatusChannels(data && data.items);
+  }
+  var monitorVisible = false, monitorRequest = 0, monitorPages = [""], monitorNext = null;
+  var monitorNames = { codex: "Codex", harness: "Harness", codebuddy: "CodeBuddy", workbuddy: "WorkBuddy" };
+  var monitorStates = { idle: "空闲", checking: "预检中", ready: "就绪", executing: "执行中",
+    waiting: "等待中", approval: "待确认", recovering: "恢复中" };
+  var monitorReasons = {
+    windows_registered_core_package_identity_missing: "缺少应用包身份", codex_local_approval_required: "需要本机批准",
+    codex_not_logged_in: "等待登录", codex_preflight_blocked: "预检受阻", publisher_not_trusted: "派单来源未受信任",
+    python_dependency_missing: "缺少 Python 依赖", test_preflight_error: "测试预检失败",
+    codebuddy_waiting_registration: "等待扩展登记", codebuddy_waiting_confirmation: "等待投递确认",
+    codebuddy_waiting_idle: "等待原会话空闲", codebuddy_retry_pending: "等待重试", codebuddy_not_sent: "尚未发送",
+    codebuddy_delivery_stalled: "投递未完成", codebuddy_delivery_unknown: "投递结果待核对",
+    workbuddy_waiting_claim: "等待原会话领取", workbuddy_waiting_registration: "等待登记", workbuddy_focus_failed: "窗口提示失败",
+    harness_verification_required: "需要重新验收", harness_update_incomplete: "更新未完成",
+    harness_readiness_unavailable: "暂时无法预检", harness_session_binding_unavailable: "原会话绑定不可用",
+    harness_assignment_changed: "指派已变化", harness_mcp_patch_invalid: "工具配置不匹配",
+    harness_mcp_unavailable: "工具服务不可用", harness_mcp_tools_missing: "所需工具缺失",
+    harness_model_probe_unsupported: "桌面宿主需更新", harness_model_override_unsupported: "不支持后台指定模型",
+    harness_model_provider_unverified: "当前提供商未经验收", harness_model_auth_failed: "模型认证失败",
+    harness_model_route_unavailable: "原模型不可用", harness_model_route_changed: "模型选择已变更",
+    harness_model_rate_limited: "模型限流", harness_model_timeout: "模型响应超时",
+    harness_model_connection_failed: "模型连接失败", harness_model_response_invalid: "模型响应异常",
+    harness_model_probe_busy: "模型检查繁忙", harness_desktop_starting: "桌面启动中", harness_desktop_occupied: "桌面已占用",
+    harness_desktop_start_failed: "桌面启动失败", harness_desktop_not_ready: "桌面未就绪",
+    harness_desktop_profile_required: "需要桌面配置", harness_gateway_unavailable: "账号网关不可用",
+    harness_gateway_starting: "账号网关启动中", harness_desktop_identity_unconfirmed: "宿主身份未确认",
+    harness_sandbox_probe_timeout: "沙箱检查超时", harness_sandbox_probe_failed: "沙箱检查失败",
+    harness_workspace_unavailable: "工作区不可用", harness_desktop_extension_missing: "桌面扩展未加载"
+  };
+  function monitorCount(n) { return Number.isSafeInteger(n) && n >= 0 ? n : "—"; }
+  function monitorTime(t) { return typeof t === "string" && Number.isFinite(Date.parse(t)) ? esc(fmtTime(t)) : "—"; }
+  function platformCard(name, item) {
+    var state = Object.hasOwn(monitorStates, item.state) ? monitorStates[item.state] : "状态未知";
+    var reason = Object.hasOwn(monitorReasons, item.reason) ? monitorReasons[item.reason] : "原因未知";
+    var style = item.reason || item.state === "approval" ? "needs-check" : item.state === "executing" ? "working" : "";
+    return '<article class="' + style + '"><strong>' + monitorNames[name] + ' · ' + state + '</strong>' +
+      (item.reason ? '<div class="warn">' + reason + '</div>' : '') +
+      '<small>排队 ' + monitorCount(item.queued) + ' · 连续失败 ' + monitorCount(item.failures) + '</small>' +
+      '<small>最近检查 ' + monitorTime(item.checked_at) + '</small>' +
+      (item.retry_at ? '<small>计划重试 ' + monitorTime(item.retry_at) + '</small>' : '') +
+      (item.task_id ? '<button type="button" class="monitor-task" data-monitor-task="' + esc(item.task_id) + '">查找任务 ' +
+        esc(item.task_id) + '</button>' : '') + '</article>';
+  }
+  function monitorCard(row) {
+    var head = '<section class="monitor-device"><header><h3>' + esc(row.device_name) +
+      '</h3><small>最近上报 ' + monitorTime(row.updated_at) + '</small></header>';
+    if (row.freshness !== "fresh" || !boardStatusFresh(row.updated_at, STATUS_FRESH_SECONDS)) {
+      var note = row.freshness === "conflict" ? "同名设备记录冲突" :
+        row.freshness === "unknown" ? "快照不完整" : "快照已过期";
+      return head + '<div class="monitor-meta warn">' + note + '，当前执行状态未知。</div></section>';
+    }
+    var services = row.services || {}, platforms = row.platforms || {}, counts = row.deliveries;
+    var names = { bridge: "派发", receiver: "接收", replies: "回信", watchdog: "守护" };
+    var meta = Object.keys(names).filter(function (key) { return services[key]; }).map(function (key) {
+      return "<span>" + names[key] + " " + esc(boardStatusName(services[key])) + "</span>";
+    });
+    var cards = [];
+    if (services.receiver === "running") {
+      meta.push("<span>上次轮询 " + monitorTime(row.last_poll_at) + "</span>");
+      var capacity = row.capacity || {};
+      var usable = boardStatusFresh(capacity.checked_at, STATUS_FRESH_SECONDS) &&
+        boardStatusFresh(row.last_poll_at, STATUS_FRESH_SECONDS);
+      var state = usable && capacity.state === "free" ? "空闲" :
+        usable && capacity.state === "busy" ? "占用中" : "待核实";
+      meta.push("<span>执行容量 " + state + "</span><span>阻塞单 " +
+        monitorCount(usable ? capacity.blocked_count : null) + "</span>");
+      Object.keys(monitorNames).forEach(function (name) {
+        if (platforms[name]) cards.push(platformCard(name, platforms[name]));
+      });
+    }
+    var replies = "";
+    if (services.replies === "running" && counts) {
+      replies = '<div class="monitor-meta"><span>回信待处理 ' + monitorCount(counts.pending) +
+        '</span><span>等待中 ' + monitorCount(counts.waiting) + '</span><span class="' + (counts.attention ? 'warn' : '') +
+        '">需核对 ' + monitorCount(counts.attention) + '</span><span>已送达 ' + monitorCount(counts.delivered) + '</span></div>';
+    }
+    return head + '<div class="monitor-meta">' + (meta.join("") || "服务状态未知") + '</div>' +
+      (cards.length ? '<div class="monitor-platforms">' + cards.join("") + '</div>' :
+        '<div class="monitor-meta">暂无有效的平台快照</div>') + replies + '</section>';
+  }
+  function fetchMonitor(pages) {
+    if (!monitorVisible || !authToken) return;
+    var requestId = ++monitorRequest, cursor = pages[pages.length - 1];
+    var devices = document.getElementById("monitorDevices"), stats = document.getElementById("monitorStats");
+    var badge = document.getElementById("monitorFreshness");
+    var prev = document.getElementById("monitorBack"), next = document.getElementById("monitorNext");
+    prev.disabled = next.disabled = true;
+    badge.textContent = "刷新中";
+    var options = { headers: { "Authorization": "Bearer " + authToken }, cache: "no-store" };
+    if (typeof AbortSignal !== "undefined" && AbortSignal.timeout) options.signal = AbortSignal.timeout(15000);
+    fetch("/v1/shared-device-status?view=monitor" + (cursor ? "&cursor=" + encodeURIComponent(cursor) : ""),
+      options).then(function (res) {
+      if (res.status !== 200) throw new Error();
+      return res.json();
+    }).then(function (data) {
+      if (requestId !== monitorRequest) return;
+      if (data.view !== "monitor" || !Array.isArray(data.items)) throw new Error();
+      devices.innerHTML = data.items.map(monitorCard).join("") || '<div class="empty">本页暂无设备快照，执行状态未知。</div>';
+      devices.querySelectorAll("[data-monitor-task]").forEach(function (button) {
+        button.addEventListener("click", function () {
+          document.getElementById("taskSearch").value = button.dataset.monitorTask;
+          document.getElementById("taskStateFilter").value = "all";
+          document.getElementById("taskAgentFilter").value = "";
+          document.querySelector('[data-tab="taskPanel"]').click();
+          resetTaskCatalog();
+        });
+      });
+      monitorPages = pages;
+      monitorNext = data.next_cursor || null;
+      stats.textContent = "第 " + pages.length + " 页 · 本页 " + data.items.length + " 台";
+      badge.textContent = "快照 " + monitorTime(data.generated_at);
+      prev.disabled = pages.length < 2;
+      next.disabled = !monitorNext;
+    }).catch(function () {
+      if (requestId !== monitorRequest) return;
+      devices.innerHTML = '<div class="empty">无法读取运行快照，请核对服务版本或稍后重试。</div>';
+      badge.textContent = "状态未知";
+      stats.textContent = "";
+      prev.disabled = monitorPages.length < 2;
+    });
   }
   function renderBoard(data) {
     window.__boardCache = data;
@@ -988,7 +1138,8 @@
     window.__taskRecords = records;
     var selected = records.filter(function (record) { return record.task_id === selectedTaskId; })[0] || null;
     if (!selected && records.length) {
-      selected = records[0];
+      var search = document.getElementById("taskSearch").value.trim();
+      selected = records.find(function (item) { return item.task_id === search; }) || records[0];
       selectedTaskId = selected.task_id;
     }
     if (!selected) selectedTaskId = null;
@@ -1025,9 +1176,14 @@
     }).then(function (payload) {
       if (requestId !== taskDetailRequestId || selectedTaskId !== record.task_id) return;
       window.__taskGraphCache = payload[0].task || null;
-      window.__taskHistoryCache = payload[1];
+      var detail = window.__taskGraphCache;
+      // 历史接口从首条向后返回一页。长任务优先显示详情内的最新事件。
+      var recent = detail && detail.events_total > payload[1].events.length && detail.recent_events;
+      window.__taskHistoryCache = recent ? { events: recent } : payload[1];
       renderTaskLineage(window.__taskGraphCache, record);
-      renderTaskEvents(payload[1], record);
+      renderTaskEvents(window.__taskHistoryCache, record);
+      if (recent) document.getElementById("taskEvents").insertAdjacentHTML("afterbegin",
+        '<div class="stale-note">显示最近 ' + recent.length + ' 条，共 ' + Number(detail.events_total) + ' 条事件</div>');
     }).catch(function (err) {
       if (requestId !== taskDetailRequestId || selectedTaskId !== record.task_id) return;
       document.getElementById("taskLineageArea").innerHTML = '<div class="errorbox">任务轨迹加载失败：' + esc(err.message || err) + "</div>";
@@ -1064,11 +1220,13 @@
       var seen = {};
       records.forEach(function (record) { seen[record.task_id] = true; });
       (payload.items || []).forEach(function (record) { if (!seen[record.task_id]) { records.push(record); seen[record.task_id] = true; } });
-      var previousSelected = selectedTaskId;
+      var previous = (window.__taskRecords || []).find(function (row) { return row.task_id === selectedTaskId; });
       taskCatalogCursor = payload.next_cursor || null;
       window.__taskCatalogCache = { items: records, total: payload.total || 0, state_counts: payload.state_counts || {}, agent_loads: payload.agent_loads || {} };
       var selected = renderTaskWorkspace(window.__taskCatalogCache);
-      if (selected && (selected.task_id !== previousSelected || !window.__taskGraphCache)) fetchTaskDetail(selected);
+      if (selected && (!previous || selected.task_id !== previous.task_id || !window.__taskGraphCache ||
+          selected.version !== previous.version || selected.last_activity_at !== previous.last_activity_at ||
+          selected.updated_at !== previous.updated_at)) fetchTaskDetail(selected);
     }).catch(function (err) {
       if (requestId !== taskCatalogRequestId) return;
       if (!window.__taskCatalogCache) document.getElementById("taskBoard").innerHTML = '<div class="errorbox">任务目录加载失败：' + esc(err.message || err) + "</div>";
@@ -1142,7 +1300,7 @@
       showAccessError(err && err.message ? err.message : String(err));
     });
   }
-  function refreshAll() { fetchFeed(); fetchBoard(); fetchDeviceStatus(); }
+  function refreshAll() { fetchFeed(); fetchBoard(); fetchDeviceStatus(); fetchMonitor(monitorPages); }
   function schedule() {
     if (timer) clearInterval(timer);
     timer = setInterval(refreshAll, POLL_MS);
@@ -1168,6 +1326,12 @@
     refreshTaskRenderer();
   });
   refreshBtn.addEventListener("click", refreshAll);
+  document.getElementById("monitorBack").addEventListener("click", function () {
+    if (monitorPages.length > 1) fetchMonitor(monitorPages.slice(0, -1));
+  });
+  document.getElementById("monitorNext").addEventListener("click", function () {
+    if (monitorNext) fetchMonitor(monitorPages.concat(monitorNext));
+  });
   document.getElementById("taskRefreshBtn").addEventListener("click", function () {
     taskDetailRequestId += 1;
     window.__taskGraphCache = null;
@@ -1202,6 +1366,11 @@
       document.querySelectorAll(".tab-panel").forEach(function (panel) { panel.classList.remove("active"); });
       tab.classList.add("active");
       document.getElementById(tab.dataset.tab).classList.add("active");
+      monitorVisible = tab.dataset.tab === "monitorPanel";
+      if (monitorVisible) {
+        document.getElementById("monitorDevices").innerHTML = "";
+        fetchMonitor(monitorPages);
+      }
       if (tab.dataset.tab === "taskPanel") {
         if (taskLineage) { taskLineage.resize(); taskLineage.fit(undefined, 32); }
         else if (!window.__taskCatalogCache) fetchTaskWorkspace(false);

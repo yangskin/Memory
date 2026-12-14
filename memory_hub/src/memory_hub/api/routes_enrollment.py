@@ -150,7 +150,7 @@ def connection(project_id: str, principal: Principal = Depends(require_principal
             "capabilities": {"board_read": True, "tasks_read": True, "project_brief": True,
                              "board_write": "events:write" in principal.scopes,
                              "tasks_write": "events:write" in principal.scopes,
-                             "task_commands": True}}
+                             "task_commands": True, "task_recovery": True}}
 
 
 @router.post("/v1/projects/{project_id}/device-enrollments/open")

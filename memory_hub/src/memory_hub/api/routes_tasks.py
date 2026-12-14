@@ -7,7 +7,7 @@ from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from memory_hub.api.dependencies import assert_project, require_principal
-from memory_hub.auth.permissions import Principal
+from memory_hub.auth.permissions import Principal, author_auth_id
 from memory_hub.domain.tasks import MAX_BODY_BYTES, TaskCommandError, invalid, parse_command
 from memory_hub.tasks.commands import execute_command
 from memory_hub.tasks.queries import task_catalog, task_detail, task_history
@@ -83,11 +83,12 @@ def task_graph_retired(project_id: str) -> JSONResponse:
                                                   "message": "use /tasks, /tasks/{task_id} and /task-events"})
 
 
-def _run_command(request: Request, project_id: str, device_name: str, raw: object) -> JSONResponse:
+def _run_command(request: Request, project_id: str, principal: Principal, raw: object) -> JSONResponse:
     try:
         command = parse_command(raw)
         with request.app.state.session_factory() as session:
-            result = execute_command(session, project_id, device_name, command)
+            result = execute_command(session, project_id, principal.device_name, command,
+                                     auth_id=author_auth_id(project_id, principal.token_id))
     except TaskCommandError as exc:
         return JSONResponse(status_code=exc.status, content=exc.body())
     return JSONResponse(status_code=200, content=result)
@@ -105,11 +106,55 @@ async def task_commands(
     if not principal.device_name:
         return JSONResponse(status_code=403, content={"ok": False, "error": "device_identity_required",
                                                       "message": "bind this credential to a device before sending task commands"})
-    body = await request.body()
-    if len(body) > MAX_BODY_BYTES:
-        return JSONResponse(status_code=422, content=invalid("body", f"request body exceeds {MAX_BODY_BYTES} bytes").body())
+    raw = await _command_body(request)
+    if isinstance(raw, JSONResponse):
+        return raw
+    return await run_in_threadpool(_run_command, request, project_id, principal, raw)
+
+
+async def _command_body(request: Request) -> dict | JSONResponse:
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > MAX_BODY_BYTES:
+            return JSONResponse(status_code=422, content=invalid("body", f"request body exceeds {MAX_BODY_BYTES} bytes").body())
+        body.extend(chunk)
     try:
         raw = json.loads(body.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError):
+    except (UnicodeDecodeError, ValueError, RecursionError):
         return JSONResponse(status_code=422, content=invalid("body", "request body must be UTF-8 JSON").body())
-    return await run_in_threadpool(_run_command, request, project_id, principal.device_name, raw)
+    if not isinstance(raw, dict):
+        return JSONResponse(status_code=422, content=invalid("body", "request body must be a JSON object").body())
+    return raw
+
+
+def _recovery_api(request: Request, project_id: str, principal: Principal, *, raw=None, inbox=False, parent_id=None):
+    from memory_hub.tasks.recovery import list_controls, request_control
+
+    assert_project(principal, project_id)
+    if not principal.device_name:
+        return JSONResponse(status_code=403, content={"ok": False, "error": "device_identity_required"})
+    if not request.app.state.rate_limiter.allow(principal.token_id, "task_recovery", 120):
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "rate limit exceeded")
+    try:
+        with request.app.state.session_factory() as session:
+            if raw is None:
+                return list_controls(session, principal, inbox=inbox, parent_id=parent_id)
+            return request_control(session, principal, raw)
+    except TaskCommandError as exc:
+        return JSONResponse(status_code=exc.status, content=exc.body())
+
+
+@router.get("/v1/projects/{project_id}/task-recovery")
+def recovery_list(project_id: str, request: Request, parent_id: str | None = Query(default=None, max_length=256),
+                  inbox: bool = False, principal: Principal = Depends(require_principal("context:read"))):
+    return _recovery_api(request, project_id, principal, inbox=inbox, parent_id=parent_id)
+
+
+@router.post("/v1/projects/{project_id}/task-recovery")
+async def recovery_command(project_id: str, request: Request,
+                           principal: Principal = Depends(require_principal("events:write"))):
+    assert_project(principal, project_id)
+    raw = await _command_body(request)
+    if isinstance(raw, JSONResponse):
+        return raw
+    return await run_in_threadpool(_recovery_api, request, project_id, principal, raw=raw)

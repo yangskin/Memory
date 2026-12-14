@@ -1,5 +1,6 @@
 """设备状态独立模块：覆盖更新、凭据隔离、通道白名单与共享视图；SQLite 验证路由逻辑。"""
 from datetime import UTC, datetime, timedelta
+import json
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -184,3 +185,102 @@ def test_read_keeps_expired_rows_but_shared_view_shows_only_live_ones(service):
 def test_device_status_module_is_independent_from_the_board():
     source = open(routes_device_status.__file__, encoding="utf-8").read()
     assert "BoardPost" not in source and "routes_board" not in source
+
+
+MONITOR = "/v1/shared-device-status?view=monitor"
+
+
+def observation(device, **fields):
+    return json.dumps({"protocol": "example.hub-health/1", "device": device,
+                       "observed_at": datetime.now(UTC).isoformat(), "services": {}, **fields})
+
+
+def test_monitor_pages_by_stable_device_name_without_leaking_other_projects_or_channels(service):
+    client, _, seed = service
+    writer = seed(scopes=("events:write",))
+    reader = seed(scopes=("context:read",))
+    for idx in range(23):
+        device = f"PC-{idx:02}"
+        assert put(client, writer, device=device, content=observation(device)).status_code == 200
+    put(client, writer, channel="codex-execution", device="extra")
+    put(client, seed(project="other"), device="cross-project")
+    assert client.get(MONITOR, headers=writer).status_code == 403
+    for query in ("&limit=0", "&limit=21", "&cursor=invalid/name"):
+        assert client.get(MONITOR + query, headers=reader).status_code == 422
+    page = client.get(MONITOR, headers=reader).json()
+    assert len(page["items"]) == 20 and page["next_cursor"] == "PC-19"
+    # 写入活动会改变时间排序，已读设备不能因此重现，后页设备也不能漏读。
+    for device in ("PC-01", "PC-21"):
+        put(client, writer, device=device, content=observation(device))
+    tail = client.get(MONITOR + "&cursor=" + page["next_cursor"], headers=reader).json()
+    assert tail["next_cursor"] is None
+    assert [row["device_name"] for row in page["items"] + tail["items"]] == [f"PC-{i:02}" for i in range(23)]
+
+
+def test_monitor_capacity_is_fresh_and_redacted(service):
+    client, _, seed = service
+    writer, reader = seed(), seed(scopes=("context:read",))
+    now = datetime.now(UTC).isoformat()
+    for device, fields in (("free", {}), ("old", {"checked_at": "2000-01-01T00:00:00Z"}),
+                           ("malformed", {"blocked_count": False}), ("executing", {})):
+        capacity = {"state": "free", "reason": "", "checked_at": now, "blocked_count": 4,
+                    "fingerprint": "hidden", "details": "hidden", **fields}
+        receiver = {"state": "executing" if device == "executing" else "idle", "workspace_state": "ready",
+                    "last_poll_at": now, "capacity": capacity}
+        services = {"receiver": {"state": "running", "runtime_signature": "current"}}
+        assert put(client, writer, device=device, content=observation(
+            device, receiver=receiver, services=services, disk_signature="current")).status_code == 200
+    response = client.get(MONITOR, headers=reader)
+    assert "hidden" not in response.text
+    rows = {r["device_name"]: r for r in response.json()["items"]}
+    assert rows["free"]["capacity"]["state"] == "free"
+    assert rows["free"]["capacity"]["blocked_count"] == 4
+    assert rows["executing"]["capacity"]["state"] == "unknown"
+    assert "capacity" not in rows["old"] and "capacity" not in rows["malformed"]
+
+
+def test_monitor_only_returns_checked_fields_and_suppresses_old_or_conflicting_status(service):
+    client, factory, seed = service
+    writer, reader = seed(), seed(scopes=("context:read",))
+    now = datetime.now(UTC).isoformat()
+    platforms = {
+        "harness": {"state": "waiting", "reason": "harness_model_rate_limited", "failures": 3, "queued": 1,
+                    "checked_at": now, "retry_at": now, "task_id": "t-1", "raw": "private"},
+        "codex": {"state": "private", "reason": "private", "failures": True, "queued": -1,
+                  "task_id": "private/filename", "retry_at": "private"},
+        "private": {"state": "executing"},
+    }
+    services = {"receiver": {"state": "running", "platforms": platforms},
+                "replies": {"state": "running", "deliveries": {
+                    "pending": 3, "waiting": 2, "attention": 1, "delivered": 4, "detail": "private"}}}
+    for name in ("fresh", "expired", "collision", "old", "stopped", "broken", "mismatch", "legacy"):
+        fields = {"services": services, "receiver": {"last_poll_at": now}, "session": "private"}
+        if name == "old":
+            fields["observed_at"] = "2000-01-01T00:00:00Z"
+        if name == "stopped":
+            fields["services"] = {k: {**v, "state": "stopped"} for k, v in services.items()}
+        if name == "legacy":
+            fields.update(services={"receiver": {"state": "running"}}, receiver={
+                "executors": ["codex", "harness"], "codex_execution_blocker": "codex_local_approval_required"})
+        raw = observation("other" if name == "mismatch" else name, **fields)
+        assert put(client, writer, device=name, content="private" if name == "broken" else raw).status_code == 200
+    put(client, seed(user="other"), device="collision", content=observation("collision"))
+    with factory() as session:
+        session.scalar(select(DeviceStatus).where(DeviceStatus.device_name == "expired")).expires_at = datetime.now(UTC) - timedelta(seconds=1)
+        session.commit()
+    response = client.get(MONITOR, headers=reader)
+    assert not any(s in response.text for s in ("private", "author_auth_id", "author_user_id", "content"))
+    rows = {r["device_name"]: r for r in response.json()["items"]}
+    item = rows["fresh"]
+    assert item["freshness"] == "fresh" and item["last_poll_at"]
+    assert item["deliveries"] == {"pending": 3, "waiting": 2, "attention": 1, "delivered": 4}
+    assert item["platforms"]["harness"]["reason"] == "harness_model_rate_limited"
+    assert item["platforms"]["harness"]["task_id"] == "t-1"
+    assert item["platforms"]["codex"] == {"state": "unknown", "reason": "unknown", "task_id": None,
+                                         "queued": None, "failures": None, "checked_at": None, "retry_at": None}
+    assert rows["legacy"]["platforms"]["codex"]["state"] == "waiting"
+    assert rows["legacy"]["platforms"]["harness"]["state"] == "unknown"
+    assert rows["stopped"]["platforms"] == {} and "deliveries" not in rows["stopped"]
+    for key, state in (("expired", "stale"), ("old", "stale"), ("collision", "conflict"),
+                       ("broken", "unknown"), ("mismatch", "unknown")):
+        assert rows[key]["freshness"] == state and "platforms" not in rows[key]
